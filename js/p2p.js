@@ -7,7 +7,7 @@
  * - Idle peer timeout (5 minutes) & zero secrets/codes/filenames in console logs
  */
 
-import { randomBytes, toB64Url } from './security.js';
+import { randomBytes, toB64Url } from './security.js?v=3.3';
 
 const APP_NAMESPACE = `directdrop-v3:${location.hostname}${location.pathname}`;
 const PAIR_TTL_MS = 5 * 60 * 1000;      // 5-minute pairing expiry

@@ -1,14 +1,14 @@
-import { detectEnvironment, getWindowSizeClass } from './env.js';
+import { detectEnvironment, getWindowSizeClass } from './env.js?v=3.3';
 import {
   getDeviceIdentity, listTrustedDevices, upsertDeviceTrust, removeDeviceRecord,
-} from './security.js';
-import { PeerSession, getTabHostState } from './p2p.js';
-import { TransferEngine, formatBytes, formatSpeed, formatEta } from './transfer.js';
-import { SPRINGS, springReveal } from './motion.js';
+} from './security.js?v=3.3';
+import { PeerSession, getTabHostState } from './p2p.js?v=3.3';
+import { TransferEngine, formatBytes, formatSpeed, formatEta } from './transfer.js?v=3.3';
+import { SPRINGS, springReveal } from './motion.js?v=3.3';
 
 let _qrModPromise = null;
 function loadQrMod() {
-  if (!_qrModPromise) _qrModPromise = import('./qr.js');
+  if (!_qrModPromise) _qrModPromise = import('./qr.js?v=3.3');
   return _qrModPromise;
 }
 
@@ -154,6 +154,42 @@ let pendingIdleFiles = [];
 const transfers = new Map();
 
 const systemDarkQuery = window.matchMedia('(prefers-color-scheme: dark)');
+
+function ensureDynamicUiNodes() {
+  // Ensure newer SVG symbols exist even if browser cached an older index.html
+  const sprite = document.querySelector('svg.svg-sprite, svg.sr-only');
+  if (sprite) {
+    const extraSymbols = {
+      pause_circle: 'M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-2 14c-.55 0-1-.45-1-1V9c0-.55.45-1 1-1s1 .45 1 1v6c0 .55-.45 1-1 1zm4 0c-.55 0-1-.45-1-1V9c0-.55.45-1 1-1s1 .45 1 1v6c0 .55-.45 1-1 1z',
+      play_arrow: 'M8 6.82v10.36c0 .79.87 1.27 1.54.84l8.14-5.18a1 1 0 0 0 0-1.69L9.54 5.98A.998.998 0 0 0 8 6.82z',
+    };
+    for (const [name, d] of Object.entries(extraSymbols)) {
+      if (!document.getElementById(`i-${name}`)) {
+        const sym = document.createElementNS(SVG_NS, 'symbol');
+        sym.setAttribute('id', `i-${name}`);
+        sym.setAttribute('viewBox', '0 0 24 24');
+        const path = document.createElementNS(SVG_NS, 'path');
+        path.setAttribute('d', d);
+        sym.appendChild(path);
+        sprite.appendChild(sym);
+      }
+    }
+  }
+
+  // Ensure #resumeConnBtn exists inside #peerBanner even if an older index.html was cached
+  if (!els.resumeConnBtn && els.peerBanner) {
+    const btn = document.createElement('button');
+    btn.id = 'resumeConnBtn';
+    btn.type = 'button';
+    btn.className = 'md-btn md-btn--filled hidden';
+    const lbl = document.createElement('span');
+    lbl.textContent = 'Resume';
+    btn.append(makeIcon('play_arrow'), lbl);
+    els.peerBanner.appendChild(btn);
+    els.resumeConnBtn = btn;
+  }
+}
+
 function applyAppearance() {
   const themePref = localStorage.getItem('dd-theme') || 'system';
   const schemePref = localStorage.getItem('dd-scheme') || 'ocean';
@@ -373,7 +409,7 @@ function updatePeerUI() {
   els.sendFilesBtn.disabled = !connected;
   els.splitMenuToggle.disabled = !connected;
   els.peerBanner.classList.remove('peer-status-row--error', 'peer-status-row--connected', 'peer-status-row--paused');
-  els.resumeConnBtn.classList.add('hidden');
+  els.resumeConnBtn?.classList.add('hidden');
   const railLbl = els.railQuickBtn.querySelector('.nav-rail-fab__label');
   if (railLbl) railLbl.textContent = connected ? 'Send Files' : 'Quick Share';
   syncContextFab();
@@ -427,7 +463,7 @@ function updatePeerUI() {
     els.peerStatusIcon.classList.remove('hidden');
     setIcon(els.peerStatusIcon, 'pause_circle');
     els.peerBanner.classList.add('peer-status-row--paused');
-    els.resumeConnBtn.classList.remove('hidden');
+    els.resumeConnBtn?.classList.remove('hidden');
     els.peerStatusTitle.textContent = 'Connection paused';
     els.peerStatusMeta.textContent = 'No device connected for 1 min · tap Resume to listen again';
     setRouteChips('', 'pause_circle', 'Paused');
@@ -1009,6 +1045,7 @@ function appendKvRow(dl, label, value) {
 
 async function init() {
   // Paint & bind core UI synchronously on frame 0 before any async I/O
+  ensureDynamicUiNodes();
   applyAppearance();
   setView('share');
   updateTransferCountBadge();
@@ -1138,7 +1175,7 @@ async function init() {
     els.copyLinkLabel.textContent = 'Share';
   }
 
-  els.copyCodeTapBtn.addEventListener('click', async () => {
+  els.copyCodeTapBtn?.addEventListener('click', async () => {
     if (!activeCode) return;
     try { await navigator.clipboard.writeText(activeCode); showSnackbar('Room code copied'); }
     catch { showSnackbar(`Code: ${formatCodeDisplay(activeCode)}`); }
@@ -1180,9 +1217,9 @@ async function init() {
     showSnackbar('Pairing window refreshed for another device');
   });
   els.leaveRoomBtn.addEventListener('click', () => leaveRoom(true));
-  els.resumeConnBtn.addEventListener('click', async () => {
+  els.resumeConnBtn?.addEventListener('click', async () => {
     if (!session || !session.paused) return;
-    els.resumeConnBtn.disabled = true;
+    if (els.resumeConnBtn) els.resumeConnBtn.disabled = true;
     try {
       lastQrRotateAt = Date.now();
       qrVisible = true;
@@ -1194,7 +1231,7 @@ async function init() {
     } catch (err) {
       showConnectionError(err);
     } finally {
-      els.resumeConnBtn.disabled = false;
+      if (els.resumeConnBtn) els.resumeConnBtn.disabled = false;
     }
   });
 
@@ -1291,7 +1328,7 @@ async function init() {
     if (!els.dropZone.classList.contains('is-disabled') && e.dataTransfer?.files?.length) engine.sendFiles(e.dataTransfer.files);
   });
 
-  els.toggleJoinPassBtn.addEventListener('click', () => {
+  els.toggleJoinPassBtn?.addEventListener('click', () => {
     const isNowHidden = els.joinPassField.classList.toggle('hidden');
     els.toggleJoinPassBtn.setAttribute('aria-expanded', String(!isNowHidden));
     if (!isNowHidden) els.joinPassInput.focus();
