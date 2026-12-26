@@ -135,15 +135,10 @@ async function idbDelete(store, key) {
 let _cachedIdentity = null;
 
 async function generateIdentityKeyPair() {
-  try {
-    const pair = await crypto.subtle.generateKey({ name: 'Ed25519' }, false, ['sign', 'verify']);
-    const pubRaw = new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey));
-    return { alg: 'Ed25519', privateKey: pair.privateKey, publicKey: pair.publicKey, pubRaw };
-  } catch {
-    const pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']);
-    const pubRaw = new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey));
-    return { alg: 'ECDSA-P256', privateKey: pair.privateKey, publicKey: pair.publicKey, pubRaw };
-  }
+  // ECDSA P-256 is universally supported across every desktop & mobile WebCrypto engine
+  const pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']);
+  const pubRaw = new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey));
+  return { alg: 'ECDSA-P256', privateKey: pair.privateKey, publicKey: pair.publicKey, pubRaw };
 }
 
 const LAN_ID_STORAGE_KEY = 'dd-v3-lan-device-id';

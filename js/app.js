@@ -1,14 +1,14 @@
-import { detectEnvironment, getWindowSizeClass } from './env.js?v=3.3';
+import { detectEnvironment, getWindowSizeClass } from './env.js?v=3.4';
 import {
   getDeviceIdentity, listTrustedDevices, upsertDeviceTrust, removeDeviceRecord,
-} from './security.js?v=3.3';
-import { PeerSession, getTabHostState } from './p2p.js?v=3.3';
-import { TransferEngine, formatBytes, formatSpeed, formatEta } from './transfer.js?v=3.3';
-import { SPRINGS, springReveal } from './motion.js?v=3.3';
+} from './security.js?v=3.4';
+import { PeerSession, getTabHostState } from './p2p.js?v=3.4';
+import { TransferEngine, formatBytes, formatSpeed, formatEta } from './transfer.js?v=3.4';
+import { SPRINGS, springReveal } from './motion.js?v=3.4';
 
 let _qrModPromise = null;
 function loadQrMod() {
-  if (!_qrModPromise) _qrModPromise = import('./qr.js?v=3.3');
+  if (!_qrModPromise) _qrModPromise = import('./qr.js?v=3.4');
   return _qrModPromise;
 }
 
@@ -438,7 +438,7 @@ function updatePeerUI() {
       : `${verified.length} verified device${verified.length > 1 ? 's' : ''}`;
     const routeLabel = isLan
       ? (env.lanEncrypted ? 'Local TLS 1.3' : 'Local Wi-Fi · Direct Speed')
-      : (route === 'lan' ? 'Local Network + E2E' : 'WebRTC DTLS + E2E');
+      : (route === 'lan' ? 'Local Network + E2E' : route === 'relay' ? 'Encrypted Relay · E2E' : 'Direct P2P · E2E');
     els.peerStatusMeta.textContent = `${names} · ${routeLabel}`;
 
     if (p.safetyNumber) {
@@ -509,8 +509,16 @@ function showConnectionError(err) {
     els.peerStatusTitle.textContent = 'Signaling relays unreachable';
     els.peerStatusMeta.textContent = 'Check your internet connection or use Desktop LAN mode.';
   } else {
+    const rawMsg = String(err?.message || '');
+    const isIceFail = /after exchanging SDP|TURN|ice/i.test(rawMsg);
     els.peerStatusTitle.textContent = 'Connection failed';
-    els.peerStatusMeta.textContent = err?.message || 'Strict firewall or NAT blocked direct P2P.';
+    if (env?.isInAppBrowser) {
+      els.peerStatusMeta.textContent = 'In-app browsers (like Instagram) block P2P. Tap ⋮ → Open in Chrome/Safari and try again.';
+    } else if (isIceFail) {
+      els.peerStatusMeta.textContent = 'Network firewall blocked peer link. Tap Resume or retry in Chrome/Firefox.';
+    } else {
+      els.peerStatusMeta.textContent = rawMsg || 'Strict firewall or NAT blocked direct P2P.';
+    }
   }
   setRouteChips('md-chip--error', 'warning', 'Connection issue');
 }
@@ -904,6 +912,9 @@ async function stopQrScanner() {
 async function toggleQrScanner() {
   if (html5Qr) { await stopQrScanner(); return; }
   hideJoinError();
+  if (env.isInAppBrowser) {
+    showSnackbar('Tip: Tap ⋮ → Open in Chrome/Safari for reliable P2P & downloads');
+  }
   if (!env.supportsCameraQr) {
     showJoinError('In-browser camera scanning requires HTTPS. Scan with your phone camera app or enable TLS.');
     return;

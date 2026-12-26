@@ -7,9 +7,10 @@
  * - Idle peer timeout (5 minutes) & zero secrets/codes/filenames in console logs
  */
 
-import { randomBytes, toB64Url } from './security.js?v=3.3';
+import { randomBytes, toB64Url } from './security.js?v=3.4';
 
-const APP_NAMESPACE = `directdrop-v3:${location.hostname}${location.pathname}`;
+const NORM_PATH = (location.pathname || '/').replace(/\/index\.html$/i, '').replace(/\/+$/, '') || '/';
+const APP_NAMESPACE = `directdrop-v3:${(location.hostname || 'local').toLowerCase()}${NORM_PATH}`;
 const PAIR_TTL_MS = 5 * 60 * 1000;      // 5-minute pairing expiry
 const QR_REFRESH_MS = 30 * 1000;        // 30-second QR rotation
 const WAIT_PAUSE_MS = 60 * 1000;        // 1-minute auto-pause if no device connects
@@ -20,13 +21,85 @@ const MAX_PEERS = 4;
 const HOST_REGISTRY_KEY = 'dd-v3-host-rooms';
 const TAB_HOST_KEY = 'dd-v3-tab-host';
 
-const ICE_CONFIG = {
-  iceServers: [
-    { urls: 'stun:stun.l.google.com:19302' },
-    { urls: 'stun:stun1.l.google.com:19302' },
-    { urls: 'stun:stun.cloudflare.com:3478' },
-  ],
-};
+const CUSTOM_TURN_URL_KEY = 'dd-v3-turn-url';
+const OPENRELAY_HOST = 'staticauth.openrelay.metered.ca';
+const OPENRELAY_SECRET = 'openrelayprojectsecret';
+
+const STUN_SERVERS = [
+  { urls: 'stun:stun.l.google.com:19302' },
+  { urls: 'stun:stun1.l.google.com:19302' },
+  { urls: 'stun:stun.cloudflare.com:3478' },
+  { urls: 'stun:stun.relay.metered.ca:80' },
+];
+
+let _cachedTurn = null;
+let _cachedTurnExp = 0;
+
+async function buildDefaultTurnServers() {
+  if (!window.crypto || !window.crypto.subtle) return [];
+  const enc = new TextEncoder();
+  const expiry = Math.floor(Date.now() / 1000) + 43200; // 12h time-limited COTURN credential
+  const username = `${expiry}:directdrop`;
+  try {
+    const key = await crypto.subtle.importKey(
+      'raw',
+      enc.encode(OPENRELAY_SECRET),
+      { name: 'HMAC', hash: 'SHA-1' },
+      false,
+      ['sign']
+    );
+    const sig = new Uint8Array(await crypto.subtle.sign('HMAC', key, enc.encode(username)));
+    let bin = '';
+    for (let i = 0; i < sig.length; i++) bin += String.fromCharCode(sig[i]);
+    const credential = btoa(bin);
+    return [
+      {
+        urls: [
+          `turn:${OPENRELAY_HOST}:80`,
+          `turn:${OPENRELAY_HOST}:80?transport=tcp`,
+          `turn:${OPENRELAY_HOST}:443`,
+          `turn:${OPENRELAY_HOST}:443?transport=tcp`,
+          `turns:${OPENRELAY_HOST}:443?transport=tcp`,
+        ],
+        username,
+        credential,
+      },
+    ];
+  } catch {
+    return [];
+  }
+}
+
+async function resolveTurnServers() {
+  const now = Date.now();
+  if (_cachedTurn && now < _cachedTurnExp) return _cachedTurn;
+
+  let servers = [];
+  // Optional user-configured custom TURN API endpoint (e.g. Metered / Cloudflare Worker)
+  let customUrl = '';
+  try { customUrl = (localStorage.getItem(CUSTOM_TURN_URL_KEY) || '').trim(); } catch {}
+  if (/^https:\/\//i.test(customUrl)) {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 3500);
+    try {
+      const res = await fetch(customUrl, { cache: 'no-store', signal: ctrl.signal });
+      if (res.ok) {
+        const data = await res.json();
+        const list = Array.isArray(data) ? data : (Array.isArray(data?.iceServers) ? data.iceServers : []);
+        const valid = list.filter((s) => s && s.urls && (String(s.urls).includes('turn:') || String(s.urls).includes('turns:')));
+        if (valid.length) servers = valid;
+      }
+    } catch {}
+    finally { clearTimeout(t); }
+  }
+
+  if (!servers.length) {
+    servers = await buildDefaultTurnServers();
+  }
+  _cachedTurn = servers;
+  _cachedTurnExp = now + 30 * 60 * 1000;
+  return servers;
+}
 
 function isPrivateIp(ip = '') {
   return (
@@ -521,13 +594,21 @@ export class PeerSession {
   }
 
   async _connectWebRTC(code, password, seq) {
-    if (!this._trysteroMod) this._trysteroMod = await import('https://esm.run/trystero@0.27');
+    const [trysteroMod, turnServers] = await Promise.all([
+      this._trysteroMod ? Promise.resolve(this._trysteroMod) : import('https://esm.run/trystero@0.27'),
+      resolveTurnServers(),
+    ]);
+    this._trysteroMod = trysteroMod;
     if (seq !== this._joinSeq) return null;
 
     const config = {
       appId: APP_NAMESPACE,
       identity: 'none',
-      rtcConfig: ICE_CONFIG,
+      rtcConfig: {
+        iceServers: STUN_SERVERS,
+        iceCandidatePoolSize: 4,
+      },
+      ...(turnServers.length ? { turnConfig: turnServers } : {}),
       maxReceiveBytes: 2 * 1024 ** 3,
     };
     if (password) config.password = password;
@@ -543,7 +624,7 @@ export class PeerSession {
 
     if (typeof this.room.onError === 'function') {
       this.room.onError((err) => {
-        if (err?.code === 'relay-failed' && this.peers.size > 0) return;
+        if (this.getVerifiedPeers().length > 0 && (err?.code === 'relay-failed' || err?.code === 'ice-failed')) return;
         this.cb.onError?.(err);
       });
     }

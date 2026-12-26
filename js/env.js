@@ -48,6 +48,8 @@ function isLocalHostOrigin() {
 export async function detectEnvironment() {
   const os = detectOS();
   const browser = detectBrowser();
+  const ua = navigator.userAgent || '';
+  const isInAppBrowser = /Instagram|FBAN|FBAV|FB_IAB|Messenger|Line\/|MicroMessenger|Snapchat|ByteLocale|TikTok/i.test(ua);
   const isDesktop = isDesktopFormFactor();
   const supportsFileSystemAccess = Boolean(
     isDesktop && window.isSecureContext && typeof window.showDirectoryPicker === 'function'
@@ -73,6 +75,7 @@ export async function detectEnvironment() {
     os,
     browser,
     isDesktop,
+    isInAppBrowser,
     windowClass: getWindowSizeClass(),
     supportsFileSystemAccess,
     supportsCameraQr,

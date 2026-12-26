@@ -14,7 +14,7 @@ import {
   generateEphemeralKeyPair, deriveSharedBits, computeHandshakeTranscript, deriveSessionKeys,
   encryptControlMsg, decryptControlMsg, encryptChunkFrame, decryptChunkFrame,
   sanitizeFilename, isDeviceRevoked, getDeviceRecord, upsertDeviceTrust,
-} from './security.js?v=3.3';
+} from './security.js?v=3.4';
 
 const FAST_CHANNEL_ID = 77;
 const FAST_CHANNEL_LABEL = 'dd-v3-e2e-pipe';
@@ -159,6 +159,9 @@ export class TransferEngine {
     this.lanPendingStreams.clear();
     this.currentIncoming.clear();
     this.peerSec.clear();
+    for (const hs of this.pendingHandshake.values()) {
+      if (hs?.retryTimers) hs.retryTimers.forEach((t) => clearTimeout(t));
+    }
     this.pendingHandshake.clear();
     for (const ch of this.channels.values()) { try { ch.close(); } catch {} }
     this.channels.clear();
@@ -203,6 +206,8 @@ export class TransferEngine {
     const ch = this.channels.get(peerId);
     if (ch) { try { ch.close(); } catch {} this.channels.delete(peerId); }
     this.peerSec.delete(peerId);
+    const _hs = this.pendingHandshake.get(peerId);
+    if (_hs?.retryTimers) _hs.retryTimers.forEach((t) => clearTimeout(t));
     this.pendingHandshake.delete(peerId);
     this.currentIncoming.delete(peerId);
     for (const [id, entry] of [...this.activeSends.entries()]) {
@@ -227,19 +232,27 @@ export class TransferEngine {
   // ==========================================================================
   async _startJoinerHandshake(peerId) {
     const eph = await generateEphemeralKeyPair('X25519');
+    const ephFallback = eph.alg === 'X25519' ? await generateEphemeralKeyPair('ECDH-P256') : null;
     const jNonce = randomBytes(32);
-    this.pendingHandshake.set(peerId, { role: 'joiner', eph, jNonce });
-    await this.session.sendSignal(peerId, {
+    const payload = {
       t: 'hs-init',
       v: 3,
       kexAlg: eph.alg,
       idAlg: this.identity.alg,
       devicePub: this.identity.pubB64,
       ephPub: eph.pubB64,
+      ...(ephFallback ? { ecdhPub: ephFallback.pubB64 } : {}),
       nonce: toB64Url(jNonce),
       qrNonce: this.session.qrNonce || '',
       deviceName: this.env.deviceName,
-    });
+    };
+    const retryTimers = [2500, 6000].map((delay) => setTimeout(() => {
+      if (this.pendingHandshake.has(peerId) && !this.peerSec.has(peerId)) {
+        this.session.sendSignal(peerId, payload).catch(() => {});
+      }
+    }, delay));
+    this.pendingHandshake.set(peerId, { role: 'joiner', eph, ephFallback, jNonce, retryTimers });
+    await this.session.sendSignal(peerId, payload);
   }
 
   async _handleSignal(peerId, msg) {
@@ -341,14 +354,18 @@ export class TransferEngine {
         this.session.disconnectPeer(peerId, 'Revoked device rejected');
         return;
       }
-      const kexAlg = msg.kexAlg === 'X25519' ? 'X25519' : 'ECDH-P256';
-      const hEph = await generateEphemeralKeyPair(kexAlg);
-      if (hEph.alg !== kexAlg) {
-        await this.session.sendSignal(peerId, { t: 'hs-reject', code: 'kex-unsupported', message: 'Key exchange mismatch.' }).catch(() => {});
-        return;
+      const requestedAlg = msg.kexAlg === 'X25519' ? 'X25519' : 'ECDH-P256';
+      let hEph = await generateEphemeralKeyPair(requestedAlg);
+      let jEphRaw = fromB64Url(msg.ephPub);
+      if (hEph.alg !== requestedAlg) {
+        if (hEph.alg === 'ECDH-P256' && msg.ecdhPub) {
+          jEphRaw = fromB64Url(msg.ecdhPub);
+        } else {
+          await this.session.sendSignal(peerId, { t: 'hs-reject', code: 'kex-unsupported', message: 'Key exchange mismatch.' }).catch(() => {});
+          return;
+        }
       }
       const hNonce = randomBytes(32);
-      const jEphRaw = fromB64Url(msg.ephPub);
       const jNonce = fromB64Url(msg.nonce);
       const transcript = await computeHandshakeTranscript({
         roomCode: this.session.code,
@@ -378,6 +395,7 @@ export class TransferEngine {
     if (msg.t === 'hs-resp' && this.session.role === 'joiner') {
       const hs = this.pendingHandshake.get(peerId);
       if (!hs || hs.role !== 'joiner') return;
+      if (hs.retryTimers) hs.retryTimers.forEach((t) => clearTimeout(t));
       const hPubRaw = fromB64Url(msg.devicePub);
       const { deviceId: hDeviceId, fingerprint: hFp } = await computeDeviceId(hPubRaw);
       if (constantTimeEqual(hDeviceId, this.identity.deviceId)) {
@@ -390,13 +408,14 @@ export class TransferEngine {
         this.cb.onAuthError?.({ code: 'device-revoked', message: 'Host device is in your revoked list.' });
         return;
       }
+      const chosenEph = (msg.kexAlg === 'ECDH-P256' && hs.eph.alg !== 'ECDH-P256' && hs.ephFallback) ? hs.ephFallback : hs.eph;
       const hEphRaw = fromB64Url(msg.ephPub);
       const hNonce = fromB64Url(msg.nonce);
       const hSig = fromB64Url(msg.sig);
       const transcript = await computeHandshakeTranscript({
         roomCode: this.session.code,
         hostPubRaw: hPubRaw, hostEphRaw: hEphRaw, hostNonce: hNonce,
-        joinerPubRaw: this.identity.pubRaw, joinerEphRaw: hs.eph.pubRaw, joinerNonce: hs.jNonce,
+        joinerPubRaw: this.identity.pubRaw, joinerEphRaw: chosenEph.pubRaw, joinerNonce: hs.jNonce,
         qrNonce: this.session.qrNonce || '', passphrase: this.session.passphrase,
       });
       const validHost = await verifyPeerSignature(msg.idAlg, hPubRaw, hSig, transcript);
@@ -405,7 +424,7 @@ export class TransferEngine {
         this.cb.onAuthError?.({ code: 'impersonation-detected', message: 'Host signature verification failed.' });
         return;
       }
-      const shared = await deriveSharedBits(hs.eph.alg, hs.eph.privateKey, hEphRaw);
+      const shared = await deriveSharedBits(chosenEph.alg, chosenEph.privateKey, hEphRaw);
       const secState = await deriveSessionKeys(shared, transcript, 'joiner');
       const joinerProveMsg = await sha256Bytes(concatBytes(enc.encode('DirectDrop-Joiner-v3|'), transcript));
       const joinerSig = await signWithIdentity(this.identity, joinerProveMsg);
@@ -457,6 +476,8 @@ export class TransferEngine {
     }
 
     if (msg.t === 'hs-reject') {
+      const _r = this.pendingHandshake.get(peerId);
+      if (_r?.retryTimers) _r.retryTimers.forEach((t) => clearTimeout(t));
       this.pendingHandshake.delete(peerId);
       this.peerSec.delete(peerId);
       this.cb.onAuthError?.({ code: msg.code || 'handshake-failed', message: msg.message || 'Pairing rejected.' });
