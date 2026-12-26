@@ -102,6 +102,7 @@ const els = {
   peerStatusIcon: $('peerStatusIcon'),
   peerStatusTitle: $('peerStatusTitle'),
   peerStatusMeta: $('peerStatusMeta'),
+  resumeConnBtn: $('resumeConnBtn'),
 
   safetyCard: $('safetyCard'),
   safetyNumberValue: $('safetyNumberValue'),
@@ -289,17 +290,44 @@ function renderRoomQr() {
         dark: styles.getPropertyValue('--md-sys-qr-ink').trim(),
         light: styles.getPropertyValue('--md-sys-qr-surface').trim(),
       });
+      const frame = els.qrCanvas.parentElement;
+      if (frame) {
+        frame.classList.remove('is-rotating');
+        void frame.offsetWidth;
+        frame.classList.add('is-rotating');
+      }
     } catch {}
   }).catch(() => {});
 }
 
 function updatePairingCountdownUI() {
-  if (!session || session.role !== 'host' || !activeCode) {
+  if (!session || !activeCode) {
     els.pairMetaRow.classList.add('hidden');
     els.newCodeBtn.classList.add('hidden');
     return;
   }
   const hasConnectedPeer = session.getVerifiedPeers().length > 0;
+  const meta = session.getPairingMeta();
+
+  if (session.role !== 'host') {
+    els.newCodeBtn.classList.add('hidden');
+    if (hasConnectedPeer) {
+      els.pairMetaRow.classList.add('hidden');
+    } else if (meta.paused) {
+      els.pairMetaRow.classList.remove('hidden');
+      els.pairExpiryText.textContent = 'Connection paused';
+      els.qrRefreshText.textContent = 'Tap Resume to try again';
+    } else if (meta.waitRemainingMs > 0) {
+      els.pairMetaRow.classList.remove('hidden');
+      const wSec = Math.ceil(meta.waitRemainingMs / 1000);
+      els.pairExpiryText.textContent = 'Waiting for host';
+      els.qrRefreshText.textContent = `Pauses in ${wSec}s`;
+    } else {
+      els.pairMetaRow.classList.add('hidden');
+    }
+    return;
+  }
+
   if (hasConnectedPeer) {
     els.pairMetaRow.classList.add('hidden');
     els.newCodeBtn.classList.remove('hidden');
@@ -307,11 +335,14 @@ function updatePairingCountdownUI() {
     return;
   }
   els.pairMetaRow.classList.remove('hidden');
-  const meta = session.getPairingMeta();
-  const showNewCode = meta.expired || meta.consumed || meta.locked;
+  const showNewCode = meta.expired || meta.consumed || meta.locked || meta.paused;
   els.newCodeBtn.classList.toggle('hidden', !showNewCode);
 
-  if (meta.locked) {
+  if (meta.paused) {
+    els.pairExpiryText.textContent = 'Paused after 1 min idle';
+    els.qrRefreshText.textContent = 'Tap Resume to listen again';
+    els.qrStage.classList.add('hidden');
+  } else if (meta.locked) {
     els.pairExpiryText.textContent = 'Code locked (max attempts reached)';
     els.qrRefreshText.textContent = 'Generate a new code';
     els.qrStage.classList.add('hidden');
@@ -324,10 +355,8 @@ function updatePairingCountdownUI() {
     els.qrRefreshText.textContent = 'Tap New Code to refresh';
     els.qrStage.classList.add('hidden');
   } else {
-    const remSec = Math.ceil(meta.remainingMs / 1000);
-    const mm = Math.floor(remSec / 60);
-    const ss = String(remSec % 60).padStart(2, '0');
-    els.pairExpiryText.textContent = `Single-use · expires in ${mm}:${ss}`;
+    const wSec = Math.ceil(meta.waitRemainingMs / 1000);
+    els.pairExpiryText.textContent = wSec > 0 ? `Auto-pause in ${wSec}s` : 'Single-use code';
     const qrLeft = Math.max(1, 30 - Math.floor((Date.now() - lastQrRotateAt) / 1000));
     els.qrRefreshText.textContent = `QR rotates in ${qrLeft}s`;
     els.qrStage.classList.toggle('hidden', !qrVisible);
@@ -343,7 +372,8 @@ function updatePeerUI() {
   els.dropZone.classList.toggle('is-disabled', !connected);
   els.sendFilesBtn.disabled = !connected;
   els.splitMenuToggle.disabled = !connected;
-  els.peerBanner.classList.remove('peer-status-row--error', 'peer-status-row--connected');
+  els.peerBanner.classList.remove('peer-status-row--error', 'peer-status-row--connected', 'peer-status-row--paused');
+  els.resumeConnBtn.classList.add('hidden');
   const railLbl = els.railQuickBtn.querySelector('.nav-rail-fab__label');
   if (railLbl) railLbl.textContent = connected ? 'Send Files' : 'Quick Share';
   syncContextFab();
@@ -390,6 +420,17 @@ function updatePeerUI() {
       isLan ? 'wifi' : 'lock',
       isLan ? 'Local Wi-Fi' : 'Verified E2E'
     );
+  } else if (session?.paused) {
+    activeVerifiedPeer = null;
+    els.safetyCard.classList.add('hidden');
+    els.peerLoader.classList.add('hidden');
+    els.peerStatusIcon.classList.remove('hidden');
+    setIcon(els.peerStatusIcon, 'pause_circle');
+    els.peerBanner.classList.add('peer-status-row--paused');
+    els.resumeConnBtn.classList.remove('hidden');
+    els.peerStatusTitle.textContent = 'Connection paused';
+    els.peerStatusMeta.textContent = 'No device connected for 1 min · tap Resume to listen again';
+    setRouteChips('', 'pause_circle', 'Paused');
   } else {
     activeVerifiedPeer = null;
     els.safetyCard.classList.add('hidden');
@@ -492,6 +533,8 @@ async function startJoinRoom(code, password = '', qrNonce = '') {
   setView('share');
   updatePeerUI();
   engine.detachRoom();
+  clearInterval(countdownTimer);
+  countdownTimer = setInterval(() => { if (!document.hidden) updatePairingCountdownUI(); }, 1000);
 
   try {
     const joined = await session.joinRoomAsPeer(code, password, qrNonce);
@@ -730,8 +773,12 @@ function onTransferProgress(id, progress, metrics) {
   const pct = Math.min(100, Math.round(progress * 100));
   item.barEl.style.setProperty('--p', String(Math.max(0, Math.min(1, progress))));
   if (metrics) {
-    const eta = formatEta(metrics.eta);
-    item.statsEl.textContent = `${pct}% · ${formatBytes(metrics.transferred)} / ${formatBytes(metrics.total)} · ${formatSpeed(metrics.speed)}${eta ? ` · ${eta}` : ''}`;
+    if (metrics.finishing && pct >= 99) {
+      item.statsEl.textContent = `99% · Finishing transfer · ${formatSpeed(metrics.speed)}`;
+    } else {
+      const eta = formatEta(metrics.eta);
+      item.statsEl.textContent = `${pct}% · ${formatBytes(metrics.transferred)} / ${formatBytes(metrics.total)} · ${formatSpeed(metrics.speed)}${eta ? ` · ${eta}` : ''}`;
+    }
   } else {
     item.statsEl.textContent = `${pct}% · ${formatBytes(item.size)}`;
   }
@@ -751,9 +798,11 @@ function onTransferDone(id, details) {
   const hashBadge = details.verifiedHash ? ` · SHA-256 ok` : '';
   item.statsEl.textContent = item.direction === 'send'
     ? `Sent · ${formatBytes(item.size)} · avg ${avgSpeed}${hashBadge}`
-    : details.savedToDisk
-      ? `Saved (${details.filename || item.name}) · ${formatBytes(item.size)} · avg ${avgSpeed}${hashBadge}`
-      : `${details.verifiedHash ? 'Verified' : 'Received'} · ${formatBytes(item.size)} · avg ${avgSpeed}${hashBadge}`;
+    : details.nativeDownload
+      ? `Downloading in browser (${details.filename || item.name}) · ${formatBytes(item.size)}`
+      : details.savedToDisk
+        ? `Saved (${details.filename || item.name}) · ${formatBytes(item.size)} · avg ${avgSpeed}${hashBadge}`
+        : `${details.verifiedHash ? 'Verified' : 'Received'} · ${formatBytes(item.size)} · avg ${avgSpeed}${hashBadge}`;
 
   item.actionsEl.replaceChildren();
   if (details.downloadUrl) {
@@ -765,6 +814,8 @@ function onTransferDone(id, details) {
     lbl.textContent = 'Save';
     link.append(makeIcon('download'), lbl);
     item.actionsEl.appendChild(link);
+    // User already explicitly clicked Accept & transfer verified: trigger download automatically!
+    try { link.click(); } catch {}
   } else {
     const doneIcon = makeIcon('verified');
     doneIcon.setAttribute('aria-label', 'SHA-256 verified');
@@ -998,6 +1049,10 @@ async function init() {
     onPeerJoin: (peerId, pc) => { engine.registerPeer(peerId, pc); updatePeerUI(); },
     onPeerLeave: (peerId, reason) => { engine.unregisterPeer(peerId); updatePeerUI(); showSnackbar(reason || 'Peer disconnected'); },
     onPeersChange: () => updatePeerUI(),
+    onPauseChange: (isPaused) => {
+      updatePeerUI();
+      if (isPaused) showSnackbar('Connection paused after 1 min idle');
+    },
     onError: (err) => showConnectionError(err),
   });
 
@@ -1125,6 +1180,23 @@ async function init() {
     showSnackbar('Pairing window refreshed for another device');
   });
   els.leaveRoomBtn.addEventListener('click', () => leaveRoom(true));
+  els.resumeConnBtn.addEventListener('click', async () => {
+    if (!session || !session.paused) return;
+    els.resumeConnBtn.disabled = true;
+    try {
+      lastQrRotateAt = Date.now();
+      qrVisible = true;
+      els.toggleQrBtn.setAttribute('aria-pressed', 'true');
+      const resumed = await session.resumeWaiting();
+      if (resumed && session.role === 'host') renderRoomQr();
+      updatePeerUI();
+      showSnackbar('Connection resumed');
+    } catch (err) {
+      showConnectionError(err);
+    } finally {
+      els.resumeConnBtn.disabled = false;
+    }
+  });
 
   els.safetyTrustBtn.addEventListener('click', async () => {
     if (!activeVerifiedPeer) return;

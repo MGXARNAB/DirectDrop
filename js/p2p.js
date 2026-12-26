@@ -12,6 +12,7 @@ import { randomBytes, toB64Url } from './security.js';
 const APP_NAMESPACE = `directdrop-v3:${location.hostname}${location.pathname}`;
 const PAIR_TTL_MS = 5 * 60 * 1000;      // 5-minute pairing expiry
 const QR_REFRESH_MS = 30 * 1000;        // 30-second QR rotation
+const WAIT_PAUSE_MS = 60 * 1000;        // 1-minute auto-pause if no device connects
 const IDLE_TIMEOUT_MS = 5 * 60 * 1000;  // 5-minute idle peer timeout
 const MAX_PAIR_ATTEMPTS = 5;
 const MAX_PEERS = 4;
@@ -114,9 +115,12 @@ export class PeerSession {
     this.peers = new Map();    // peerId -> { id, name, connection, route, lastActivity, verified, deviceId, fingerprint, safetyNumber }
 
     this._trysteroMod = null;
+    this.paused = false;
+    this.waitDeadline = 0;
     this._routeTimer = null;
     this._qrTimer = null;
     this._idleTimer = null;
+    this._waitPauseTimer = null;
     this._lanReconnectTimer = null;
     this._lanEventHandlers = new Set();
     this._signalHandlers = new Set();
@@ -214,9 +218,11 @@ export class PeerSession {
       this.failedAttempts = 0;
       this.peers.clear();
 
+      this.paused = false;
       this._rotateQrNonce(false);
       this._persistHostState();
       this._startHostTimers();
+      this._startWaitPauseTimer();
 
       if (this.mode === 'lan-desktop') {
         return this._connectLan(code, password, seq);
@@ -244,8 +250,10 @@ export class PeerSession {
       this.qrNonce = qrNonce || '';
       this.createdAt = Date.now();
       this.expiresAt = this.createdAt + PAIR_TTL_MS;
+      this.paused = false;
       this.peers.clear();
       this._startIdleTimer();
+      this._startWaitPauseTimer();
 
       if (this.mode === 'lan-desktop') {
         return this._connectLan(code, password, seq);
@@ -272,6 +280,7 @@ export class PeerSession {
         body: JSON.stringify({ qrNonce: this.qrNonce }),
       }).catch(() => {});
     }
+    if (this.peers.size === 0 && !this.paused) this._startWaitPauseTimer();
     this.cb.onPairingUpdate?.(this.getPairingMeta());
   }
 
@@ -318,6 +327,8 @@ export class PeerSession {
       consumed: this.pairConsumed,
       locked: this.failedAttempts >= MAX_PAIR_ATTEMPTS,
       failedAttempts: this.failedAttempts,
+      paused: this.paused,
+      waitRemainingMs: this.waitDeadline > 0 ? Math.max(0, this.waitDeadline - Date.now()) : 0,
     };
   }
 
@@ -398,6 +409,92 @@ export class PeerSession {
     }, 15000);
   }
 
+  _startWaitPauseTimer() {
+    this._clearWaitPauseTimer();
+    if (!this.code || this.paused || this.peers.size > 0) return;
+    this.waitDeadline = Date.now() + WAIT_PAUSE_MS;
+    this._waitPauseTimer = setTimeout(() => {
+      if (!this.paused && this.code && this.peers.size === 0) {
+        this.pauseWaiting('No device connected for 1 min');
+      }
+    }, WAIT_PAUSE_MS);
+  }
+
+  _clearWaitPauseTimer() {
+    clearTimeout(this._waitPauseTimer);
+    this._waitPauseTimer = null;
+    this.waitDeadline = 0;
+  }
+
+  pauseWaiting(reason = 'No device connected for 1 min') {
+    if (this.paused || !this.code || this.peers.size > 0) return Promise.resolve();
+    const seq = ++this._joinSeq;
+    const task = this._opChain.then(async () => {
+      if (this.paused || !this.code || this.peers.size > 0) return;
+      this.paused = true;
+      this._clearWaitPauseTimer();
+      clearTimeout(this._lanReconnectTimer); this._lanReconnectTimer = null;
+      clearInterval(this._routeTimer); this._routeTimer = null;
+      clearInterval(this._qrTimer); this._qrTimer = null;
+      clearInterval(this._idleTimer); this._idleTimer = null;
+    this._clearWaitPauseTimer();
+    this.paused = false;
+
+      if (this.eventSource) { this.eventSource.close(); this.eventSource = null; }
+      if (this.mode === 'lan-desktop' && this.code && this.lanToken) {
+        const tok = this.lanToken;
+        this.lanToken = null;
+        fetch(`/api/lan/leave?room=${encodeURIComponent(this.code)}`, {
+          method: 'POST',
+          headers: { 'X-Room-Token': tok },
+          keepalive: true,
+        }).catch(() => {});
+      }
+      if (this.room) { try { await this.room.leave(); } catch {} this.room = null; }
+      this.sigAction = null;
+      if (seq === this._joinSeq) {
+        this.cb.onPauseChange?.(true, reason);
+      }
+    });
+    this._opChain = task.catch(() => {});
+    return task;
+  }
+
+  resumeWaiting() {
+    if (!this.paused || !this.code || !this.role) return Promise.resolve(null);
+    const seq = ++this._joinSeq;
+    const task = this._opChain.then(async () => {
+      if (!this.paused || !this.code || !this.role || seq !== this._joinSeq) return null;
+      this.paused = false;
+      this.peers.clear();
+
+      if (this.role === 'host') {
+        this.createdAt = Date.now();
+        this.expiresAt = this.createdAt + PAIR_TTL_MS;
+        this.pairConsumed = false;
+        this.failedAttempts = 0;
+        this._rotateQrNonce(false);
+        this._persistHostState();
+        this._startHostTimers();
+      } else {
+        this.createdAt = Date.now();
+        this.expiresAt = this.createdAt + PAIR_TTL_MS;
+        this._startIdleTimer();
+      }
+
+      this._startWaitPauseTimer();
+      this.cb.onPauseChange?.(false, '');
+
+      if (this.mode === 'lan-desktop') {
+        return this._connectLan(this.code, this.passphrase, seq);
+      }
+      return this._connectWebRTC(this.code, this.passphrase, seq);
+    });
+    this._opChain = task.catch(() => {});
+    return task;
+  }
+
+
   disconnectPeer(peerId, reason = 'Disconnected') {
     const entry = this.peers.get(peerId);
     if (!entry) return;
@@ -405,6 +502,7 @@ export class PeerSession {
     this.peers.delete(peerId);
     this.cb.onPeerLeave?.(peerId, reason);
     this.cb.onPeersChange?.(this.getPeerList());
+    if (this.peers.size === 0 && !this.paused && this.code) this._startWaitPauseTimer();
   }
 
   async sendSignal(peerId, payload) {
@@ -466,6 +564,7 @@ export class PeerSession {
         fingerprint: '',
         safetyNumber: '',
       });
+      this._clearWaitPauseTimer();
       this.cb.onPeerJoin?.(peerId, pc);
       this.cb.onPeersChange?.(this.getPeerList());
       this._refreshRoutes();
@@ -475,6 +574,7 @@ export class PeerSession {
       this.peers.delete(peerId);
       this.cb.onPeerLeave?.(peerId, 'Peer left');
       this.cb.onPeersChange?.(this.getPeerList());
+      if (this.peers.size === 0 && !this.paused) this._startWaitPauseTimer();
     });
 
     this._routeTimer = setInterval(() => this._refreshRoutes(), 2500);
@@ -555,6 +655,7 @@ export class PeerSession {
             fingerprint: '',
             safetyNumber: '',
           });
+          this._clearWaitPauseTimer();
           this.cb.onPeerJoin?.(p.id, null);
         }
       }
@@ -564,6 +665,7 @@ export class PeerSession {
           this.cb.onPeerLeave?.(id, 'Peer left');
         }
       }
+      if (this.peers.size === 0 && !this.paused) this._startWaitPauseTimer();
       this.cb.onPeersChange?.(this.getPeerList());
     });
 

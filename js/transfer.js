@@ -20,9 +20,20 @@ const FAST_CHANNEL_ID = 77;
 const FAST_CHANNEL_LABEL = 'dd-v3-e2e-pipe';
 const CHUNK_PLAIN_BYTES = 240 * 1024;    // 240 KiB plaintext -> fits inside 256 KiB SCTP maxMessageSize
 const SAFE_PLAIN_BYTES = 60 * 1024;      // 60 KiB safe floor for 64 KiB SCTP peers
-const CRYPTO_BATCH_SIZE = 8;             // 8 chunks (~1.9 MiB) read + encrypted + hashed in parallel
-const HIGH_WATERMARK = 8 * 1024 * 1024;  // 8 MiB WebRTC SCTP pipeline window
-const LOW_WATERMARK = 2 * 1024 * 1024;   // 2 MiB refill trigger
+const HIGH_WATERMARK = 4 * 1024 * 1024;  // 4 MiB WebRTC SCTP pipeline window (fast + mobile-RAM friendly)
+const LOW_WATERMARK = 1 * 1024 * 1024;   // 1 MiB refill trigger
+
+function concatByteArray(arrays) {
+  let total = 0;
+  for (let i = 0; i < arrays.length; i++) total += arrays[i].byteLength;
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (let i = 0; i < arrays.length; i++) {
+    out.set(arrays[i], off);
+    off += arrays[i].byteLength;
+  }
+  return out;
+}
 export const MAX_FILE_BYTES = 2 * 1024 ** 3; // 2 GiB cap
 const LAN_NATIVE_DL_THRESHOLD = 256 * 1024 * 1024; // >256 MiB on LAN streams natively to browser downloads
 
@@ -573,14 +584,14 @@ export class TransferEngine {
       this.cb.onSendAccepted?.(id);
 
       if (isLan) {
-        await this._streamRawLan(id, file, cleanName, startedAt);
+        await this._streamRawLan(id, peerId, file, cleanName, startedAt);
         if (canceled) return;
         this.activeSends.delete(id);
         this.cb.onTransferDone?.(id, { elapsedMs: performance.now() - startedAt, size: file.size, verifiedHash: '' });
       } else {
-        const ch = await this._waitForChannel(peerId, 3000);
+        const ch = await this._waitForChannel(peerId, 4000);
         if (!ch) throw new Error('Direct data channel unavailable');
-        const rootHash = await this._streamPipelinedWebRTC(id, file, ch, sec.sendKey, transferSalt, chunkSize, totalChunks, startedAt, () => canceled);
+        const rootHash = await this._streamPipelinedWebRTC(id, peerId, file, ch, sec.sendKey, transferSalt, chunkSize, totalChunks, startedAt, () => canceled);
         if (canceled) return;
         await this._sendControl(peerId, {
           t: 'done',
@@ -600,7 +611,7 @@ export class TransferEngine {
   }
 
   // Raw Zero-Copy LAN Stream (No JS encryption, No pre-buffering, Full Wi-Fi/Gigabit Speed!)
-  _streamRawLan(id, file, cleanName, startedAt) {
+  _streamRawLan(id, peerId, file, cleanName, startedAt) {
     return new Promise((resolve, reject) => {
       const xhr = new XMLHttpRequest();
       const params = new URLSearchParams({ room: this.session.code, id, name: cleanName });
@@ -623,34 +634,46 @@ export class TransferEngine {
       }
 
       let lastUi = 0;
+      let lastTouch = 0;
       xhr.upload.onprogress = (e) => {
         if (!e.lengthComputable) return;
         const now = performance.now();
+        if (now - lastTouch >= 5000) {
+          lastTouch = now;
+          this.session.touchPeer(peerId);
+        }
         if (now - lastUi >= 60 || e.loaded >= e.total) {
           lastUi = now;
-          this._emitProgress(id, e.loaded, e.total, startedAt);
+          // Hold at 99% while the local server finishes flushing the last buffered bytes to the receiver
+          const capped = e.total > 0 && e.loaded >= e.total ? Math.max(0, e.total - 1) : e.loaded;
+          this._emitProgress(id, capped, e.total, startedAt, e.loaded >= e.total);
         }
       };
-      xhr.onload = () => (xhr.status >= 200 && xhr.status < 300 ? resolve() : reject(new Error(`LAN stream failed (${xhr.status})`)));
+      xhr.onload = () => {
+        this.session.touchPeer(peerId);
+        if (xhr.status >= 200 && xhr.status < 300) resolve();
+        else reject(new Error(`LAN stream failed (${xhr.status})`));
+      };
       xhr.onerror = () => reject(new Error('LAN connection lost'));
       xhr.onabort = () => resolve();
       xhr.send(file);
     });
   }
 
-  // Pipelined 8x Parallel WebCrypto AES-256-GCM + SHA-256 Root Sender (Zero 0% Stall!)
-  async _streamPipelinedWebRTC(id, file, ch, sendKey, salt4, chunkSize, totalChunks, startedAt, isCanceled) {
+  // Pipelined Parallel WebCrypto AES-256-GCM + SHA-256 Root Sender (Zero Freeze, True Drain Progress!)
+  async _streamPipelinedWebRTC(id, peerId, file, ch, sendKey, salt4, chunkSize, totalChunks, startedAt, isCanceled) {
+    const batchSize = this.env.isDesktop ? 6 : 4;
     const chunkDigests = new Array(totalChunks);
-    let seq = 0, sentBytes = 0, lastUiTs = 0;
+    let seq = 0, sentBytes = 0, lastUiTs = 0, lastTouchTs = 0;
 
     while (seq < totalChunks) {
       if (isCanceled()) return '';
       if (ch.readyState !== 'open') throw new Error('Peer disconnected');
 
-      const batchEnd = Math.min(seq + CRYPTO_BATCH_SIZE, totalChunks);
+      const batchEnd = Math.min(seq + batchSize, totalChunks);
       const batchPromises = [];
 
-      // Read, hash, and AES-256-GCM encrypt up to 8 chunks concurrently
+      // Read, hash, and AES-256-GCM encrypt chunks concurrently
       for (let s = seq; s < batchEnd; s++) {
         const start = s * chunkSize;
         const end = Math.min(start + chunkSize, file.size);
@@ -670,7 +693,7 @@ export class TransferEngine {
       const results = await Promise.all(batchPromises);
       if (isCanceled()) return '';
 
-      // Push encrypted frames in strict sequence order with 8 MiB SCTP backpressure
+      // Push encrypted frames in strict sequence order with SCTP backpressure
       for (const item of results) {
         if (isCanceled()) return '';
         if (ch.readyState !== 'open') throw new Error('Peer disconnected');
@@ -686,18 +709,24 @@ export class TransferEngine {
 
       seq = batchEnd;
       const now = performance.now();
+      if (now - lastTouchTs >= 5000) {
+        lastTouchTs = now;
+        this.session.touchPeer(peerId);
+      }
       if (now - lastUiTs >= 60 || seq === totalChunks) {
         lastUiTs = now;
-        this._emitProgress(id, sentBytes, file.size, startedAt);
+        // Reflect true bytes flushed onto the wire (never jump to 100% while MiBs remain buffered)
+        const wireBytes = file.size === 0 ? 0 : Math.max(0, Math.min(file.size - 1, sentBytes - ch.bufferedAmount));
+        this._emitProgress(id, wireBytes, file.size, startedAt, seq === totalChunks && ch.bufferedAmount > 0);
       }
     }
 
-    while (ch.bufferedAmount > 0 && ch.readyState === 'open' && !isCanceled()) {
-      await this._waitBufferedLow(ch, 40);
-    }
+    // Properly drain the remaining SCTP buffer using macrotask yields (NEVER spin synchronously!)
+    await this._waitChannelDrain(ch, id, peerId, file.size, startedAt, isCanceled);
+    if (isCanceled()) return '';
 
-    // Root SHA-256 over all chunk digests (instant <1ms for any file size)
-    return toHex(await sha256Bytes(concatBytes(...chunkDigests)));
+    // Root SHA-256 over all chunk digests (array-based, zero spread call-stack overflow)
+    return toHex(await sha256Bytes(concatByteArray(chunkDigests)));
   }
 
   // ==========================================================================
@@ -831,6 +860,7 @@ export class TransferEngine {
         elapsedMs: 0,
         size: state.size,
         savedToDisk: true,
+        nativeDownload: true,
         filename: state.name,
         verifiedHash: '',
       });
@@ -861,6 +891,7 @@ export class TransferEngine {
         const now = performance.now();
         if (now - state.lastUiTs >= 60 || state.receivedBytes >= state.size) {
           state.lastUiTs = now;
+          this.session.touchPeer(state.peerId);
           this._emitProgress(state.id, state.receivedBytes, state.size, state.startedAt);
         }
       }
@@ -912,16 +943,22 @@ export class TransferEngine {
     // Assign strict expected sequence number immediately on arrival, then decrypt + hash in parallel!
     const expectedSeq = state.nextFrameSeq++;
     const decryptJob = (async () => {
-      const { isFinal, plaintext } = await decryptChunkFrame(sec.recvKey, state.id, expectedSeq, state.totalChunks, data);
-      const digest = await sha256Bytes(plaintext);
-      return { expectedSeq, isFinal, plaintext, digest };
+      try {
+        const { isFinal, plaintext } = await decryptChunkFrame(sec.recvKey, state.id, expectedSeq, state.totalChunks, data);
+        const digest = await sha256Bytes(plaintext);
+        return { ok: true, expectedSeq, isFinal, plaintext, digest };
+      } catch (err) {
+        return { ok: false, err };
+      }
     })();
 
     // Commit decrypted plaintext in strict order while subsequent frames decrypt concurrently
     state.commitChain = state.commitChain.then(async () => {
       if (state.canceled) return;
       try {
-        const { expectedSeq: seq, isFinal, plaintext, digest } = await decryptJob;
+        const res = await decryptJob;
+        if (!res.ok) throw res.err;
+        const { expectedSeq: seq, isFinal, plaintext, digest } = res;
         if (state.canceled) return;
         if (state.receivedBytes + plaintext.byteLength > state.size) {
           throw new Error('Oversized transfer data rejected');
@@ -963,7 +1000,7 @@ export class TransferEngine {
       return;
     }
 
-    const actualRoot = toHex(await sha256Bytes(concatBytes(...state.chunkDigests)));
+    const actualRoot = toHex(await sha256Bytes(concatByteArray(state.chunkDigests)));
     if (!constantTimeEqual(actualRoot, String(state.doneMsg.sha256 || ''))) {
       await this._failIncoming(state, 'SHA-256 verification failed — corrupt file deleted');
       return;
@@ -1067,23 +1104,77 @@ export class TransferEngine {
     });
   }
 
-  _waitBufferedLow(ch, fallbackMs = 80) {
+  _waitBufferedLow(ch, fallbackMs = 120) {
     return new Promise((resolve) => {
-      if (ch.bufferedAmount <= LOW_WATERMARK || ch.readyState !== 'open') { resolve(); return; }
+      if (ch.bufferedAmount <= LOW_WATERMARK || ch.readyState !== 'open') {
+        setTimeout(resolve, 0);
+        return;
+      }
       let settled = false;
       const done = () => {
         if (settled) return; settled = true; clearTimeout(timer);
-        ch.removeEventListener('bufferedamountlow', done); ch.removeEventListener('close', done); resolve();
+        ch.removeEventListener('bufferedamountlow', done);
+        ch.removeEventListener('close', done);
+        ch.removeEventListener('error', done);
+        resolve();
       };
       const timer = setTimeout(done, fallbackMs);
-      ch.addEventListener('bufferedamountlow', done); ch.addEventListener('close', done);
+      ch.addEventListener('bufferedamountlow', done);
+      ch.addEventListener('close', done);
+      ch.addEventListener('error', done);
     });
   }
 
-  _emitProgress(id, transferred, total, startedAt) {
-    const progress = total > 0 ? Math.min(1, transferred / total) : 1;
+  async _waitChannelDrain(ch, id, peerId, totalSize, startedAt, isCanceled) {
+    let lastAmt = ch.bufferedAmount;
+    let lastProgressAt = performance.now();
+    let lastUiAt = 0;
+
+    while (ch.bufferedAmount > 0 && ch.readyState === 'open' && !isCanceled()) {
+      await new Promise((resolve) => {
+        let settled = false;
+        const done = () => {
+          if (settled) return; settled = true; clearTimeout(timer);
+          ch.removeEventListener('close', done);
+          ch.removeEventListener('error', done);
+          resolve();
+        };
+        const timer = setTimeout(done, 25);
+        ch.addEventListener('close', done);
+        ch.addEventListener('error', done);
+      });
+
+      if (isCanceled()) return;
+      if (ch.readyState !== 'open') throw new Error('Peer disconnected');
+
+      const now = performance.now();
+      const curAmt = ch.bufferedAmount;
+      if (curAmt < lastAmt) {
+        lastAmt = curAmt;
+        lastProgressAt = now;
+        this.session.touchPeer(peerId);
+      } else if (now - lastProgressAt > 30000) {
+        throw new Error('Transfer stalled — peer stopped receiving');
+      }
+
+      if (now - lastUiAt >= 80) {
+        lastUiAt = now;
+        const wireBytes = totalSize === 0 ? 0 : Math.max(0, Math.min(totalSize - 1, totalSize - curAmt));
+        this._emitProgress(id, wireBytes, totalSize, startedAt, true);
+      }
+    }
+  }
+
+  _emitProgress(id, transferred, total, startedAt, finishing = false) {
+    const progress = total > 0 ? Math.min(finishing ? 0.99 : 1, transferred / total) : 1;
     const elapsedSec = Math.max(0.05, (performance.now() - startedAt) / 1000);
     const speed = transferred / elapsedSec;
-    this.cb.onTransferProgress?.(id, progress, { transferred, total, speed, eta: speed > 0 ? (total - transferred) / speed : 0 });
+    this.cb.onTransferProgress?.(id, progress, {
+      transferred,
+      total,
+      speed,
+      eta: speed > 0 ? Math.max(0, (total - transferred) / speed) : 0,
+      finishing,
+    });
   }
 }
