@@ -1,0 +1,1 @@
+(() => { try { const t = localStorage.getItem('dd-theme') || 'system'; const s = localStorage.getItem('dd-scheme') || 'ocean'; document.documentElement.dataset.theme = t === 'system' ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : t; document.documentElement.dataset.scheme = s; } catch {} })();

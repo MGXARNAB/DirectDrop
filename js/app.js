@@ -1,0 +1,1394 @@
+import { detectEnvironment, getWindowSizeClass } from './env.js';
+import {
+  getDeviceIdentity, listTrustedDevices, upsertDeviceTrust, removeDeviceRecord,
+} from './security.js';
+import { PeerSession, getTabHostState } from './p2p.js';
+import { TransferEngine, formatBytes, formatSpeed, formatEta } from './transfer.js';
+import { SPRINGS, springReveal } from './motion.js';
+
+let _qrModPromise = null;
+function loadQrMod() {
+  if (!_qrModPromise) _qrModPromise = import('./qr.js');
+  return _qrModPromise;
+}
+
+const $ = (id) => document.getElementById(id);
+const SVG_NS = 'http://www.w3.org/2000/svg';
+function makeIcon(name, extraCls = '') {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('class', extraCls ? `md-icon ${extraCls}` : 'md-icon');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+  const use = document.createElementNS(SVG_NS, 'use');
+  use.setAttribute('href', `#i-${name}`);
+  svg.appendChild(use);
+  return svg;
+}
+function setIcon(svgEl, name) {
+  if (!svgEl) return;
+  const use = svgEl.querySelector('use');
+  if (use) use.setAttribute('href', `#i-${name}`);
+}
+
+
+const els = {
+  workspace: $('workspace'),
+  navButtons: [...document.querySelectorAll('[data-nav]')],
+  navTransferBadge: $('navTransferBadge'),
+  routeChipTop: $('routeChipTop'),
+  routeChipTopIcon: $('routeChipTopIcon'),
+  routeChipTopText: $('routeChipTopText'),
+  routeChipMobile: $('routeChipMobile'),
+  routeChipMobileIcon: $('routeChipMobileIcon'),
+  routeChipMobileText: $('routeChipMobileText'),
+  drawerEnvTitle: $('drawerEnvTitle'),
+  drawerEnvMeta: $('drawerEnvMeta'),
+  railQuickBtn: $('railQuickBtn'),
+  contextFab: $('contextFab'),
+
+  trustBtn: $('trustBtn'),
+  themeBtn: $('themeBtn'),
+  infoBtn: $('infoBtn'),
+  trustBackdrop: $('trustBackdrop'),
+  trustDialog: $('trustDialog'),
+  trustCloseBtn: $('trustCloseBtn'),
+  selfFingerprintText: $('selfFingerprintText'),
+  selfKeyAlgText: $('selfKeyAlgText'),
+  trustedList: $('trustedList'),
+  trustedEmpty: $('trustedEmpty'),
+
+  themeBackdrop: $('themeBackdrop'),
+  themeDialog: $('themeDialog'),
+  themeCloseBtn: $('themeCloseBtn'),
+  infoBackdrop: $('infoBackdrop'),
+  infoDialog: $('infoDialog'),
+  infoCloseBtn: $('infoCloseBtn'),
+  infoEnvKv: $('infoEnvKv'),
+  devAvatarImg: $('devAvatarImg'),
+  devAvatarFallback: $('devAvatarFallback'),
+  snackbar: $('snackbar'),
+
+  sharePane: $('sharePane'),
+  joinPane: $('joinPane'),
+  transfersPane: $('transfersPane'),
+
+  shareIdle: $('shareIdle'),
+  createRoomBtn: $('createRoomBtn'),
+  createPassInput: $('createPassInput'),
+  toggleCreatePassBtn: $('toggleCreatePassBtn'),
+  createPassField: $('createPassField'),
+  securityStrip: $('securityStrip'),
+  securityStripIcon: $('securityStripIcon'),
+  securityStripTitle: $('securityStripTitle'),
+  nearbyRoomsSection: $('nearbyRoomsSection'),
+  nearbyRoomsList: $('nearbyRoomsList'),
+  nearbyDesktopSection: $('nearbyDesktopSection'),
+  nearbyDesktopList: $('nearbyDesktopList'),
+
+  roomActive: $('roomActive'),
+  copyCodeTapBtn: $('copyCodeTapBtn'),
+  roomCodeDisplay: $('roomCodeDisplay'),
+  copyLinkBtn: $('copyLinkBtn'),
+  copyLinkIcon: $('copyLinkIcon'),
+  copyLinkLabel: $('copyLinkLabel'),
+  toggleQrBtn: $('toggleQrBtn'),
+  newCodeBtn: $('newCodeBtn'),
+  leaveRoomBtn: $('leaveRoomBtn'),
+  pairMetaRow: $('pairMetaRow'),
+  pairExpiryText: $('pairExpiryText'),
+  qrRefreshText: $('qrRefreshText'),
+  peerBanner: $('peerBanner'),
+  peerLoader: $('peerLoader'),
+  peerStatusIcon: $('peerStatusIcon'),
+  peerStatusTitle: $('peerStatusTitle'),
+  peerStatusMeta: $('peerStatusMeta'),
+
+  safetyCard: $('safetyCard'),
+  safetyNumberValue: $('safetyNumberValue'),
+  safetyPeerFp: $('safetyPeerFp'),
+  safetyTrustBtn: $('safetyTrustBtn'),
+  safetyRevokeBtn: $('safetyRevokeBtn'),
+
+  qrStage: $('qrStage'),
+  qrCanvas: $('qrCanvas'),
+  qrUrlText: $('qrUrlText'),
+
+  dropZone: $('dropZone'),
+  fileInput: $('fileInput'),
+  folderInput: $('folderInput'),
+  sendFilesBtn: $('sendFilesBtn'),
+  splitMenuToggle: $('splitMenuToggle'),
+  splitMenu: $('splitMenu'),
+  menuSendFolder: $('menuSendFolder'),
+  menuPasteClip: $('menuPasteClip'),
+  menuDiskToggle: $('menuDiskToggle'),
+  menuDiskMeta: $('menuDiskMeta'),
+
+  joinNearbyRoomsSection: $('joinNearbyRoomsSection'),
+  joinNearbyRoomsList: $('joinNearbyRoomsList'),
+  joinForm: $('joinForm'),
+  joinCodeInput: $('joinCodeInput'),
+  toggleJoinPassBtn: $('toggleJoinPassBtn'),
+  joinPassField: $('joinPassField'),
+  joinPassInput: $('joinPassInput'),
+  joinBtn: $('joinBtn'),
+  joinErrorBox: $('joinErrorBox'),
+  joinErrorText: $('joinErrorText'),
+  scanQrBtn: $('scanQrBtn'),
+  qrScannerBox: $('qrScannerBox'),
+  cameraHint: $('cameraHint'),
+
+  transferEmpty: $('transferEmpty'),
+  transferList: $('transferList'),
+  clearDoneBtn: $('clearDoneBtn'),
+};
+
+let env = null, identity = null, session = null, engine = null;
+let activeView = 'share', activeCode = null, qrVisible = true;
+let html5Qr = null, qrScannerLoader = null, snackbarTimer = null, countdownTimer = null;
+let lastQrRotateAt = 0;
+let openDialogEl = null, lastDialogTrigger = null;
+let activeVerifiedPeer = null;
+let pendingIdleFiles = [];
+const transfers = new Map();
+
+const systemDarkQuery = window.matchMedia('(prefers-color-scheme: dark)');
+function applyAppearance() {
+  const themePref = localStorage.getItem('dd-theme') || 'system';
+  const schemePref = localStorage.getItem('dd-scheme') || 'ocean';
+  const resolved = themePref === 'system' ? (systemDarkQuery.matches ? 'dark' : 'light') : themePref;
+  document.documentElement.dataset.theme = resolved;
+  document.documentElement.dataset.scheme = schemePref;
+  document.querySelectorAll('[data-theme-opt]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.themeOpt === themePref)));
+  document.querySelectorAll('[data-scheme-opt]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.schemeOpt === schemePref)));
+}
+systemDarkQuery.addEventListener('change', applyAppearance);
+
+function syncContextFab() {
+  const connected = Boolean(activeCode && session && session.getVerifiedPeers().length > 0);
+  els.contextFab.classList.toggle('hidden', !(connected && activeView === 'transfers' && getWindowSizeClass() !== 'expanded'));
+}
+
+function setView(view) {
+  const isExpanded = getWindowSizeClass() === 'expanded';
+  if (isExpanded && view === 'transfers') view = 'share';
+  activeView = view;
+  if (view !== 'join') stopQrScanner();
+  els.workspace.classList.toggle('is-desktop-split', isExpanded);
+  if (isExpanded) {
+    els.sharePane.classList.toggle('hidden', view === 'join');
+    els.joinPane.classList.toggle('hidden', view !== 'join');
+    els.transfersPane.classList.remove('hidden');
+  } else {
+    els.sharePane.classList.toggle('hidden', view !== 'share');
+    els.joinPane.classList.toggle('hidden', view !== 'join');
+    els.transfersPane.classList.toggle('hidden', view !== 'transfers');
+  }
+  els.navButtons.forEach((btn) => {
+    const isActive = btn.dataset.nav === view;
+    if (isActive) btn.setAttribute('aria-current', 'page');
+    else btn.removeAttribute('aria-current');
+  });
+  syncContextFab();
+}
+let lastWindowClass = getWindowSizeClass();
+window.addEventListener('resize', () => {
+  const nextClass = getWindowSizeClass();
+  if (nextClass !== lastWindowClass) {
+    lastWindowClass = nextClass;
+    setView(activeView);
+  }
+});
+
+function showSnackbar(message) {
+  els.snackbar.textContent = message;
+  springReveal(els.snackbar, true, SPRINGS.spatialFast);
+  clearTimeout(snackbarTimer);
+  snackbarTimer = setTimeout(() => springReveal(els.snackbar, false, SPRINGS.effectsDefault), 2800);
+}
+
+function getFocusable(container) {
+  return [...container.querySelectorAll('button:not(:disabled), [href], input:not(:disabled), [tabindex]:not([tabindex="-1"])')]
+    .filter((el) => !el.classList.contains('hidden') && el.offsetParent !== null);
+}
+
+function setDialog(backdrop, dialog, open, triggerEl = null) {
+  if (open) {
+    lastDialogTrigger = triggerEl || document.activeElement;
+    openDialogEl = dialog;
+    backdrop.classList.remove('hidden');
+    springReveal(dialog, true, SPRINGS.spatialDefault);
+    getFocusable(dialog)[0]?.focus();
+  } else {
+    if (openDialogEl === dialog) openDialogEl = null;
+    springReveal(dialog, false, SPRINGS.effectsFast, (isOpen) => {
+      if (!isOpen) backdrop.classList.add('hidden');
+    });
+    if (lastDialogTrigger && typeof lastDialogTrigger.focus === 'function') {
+      lastDialogTrigger.focus();
+      lastDialogTrigger = null;
+    }
+  }
+}
+
+function toggleSplitMenu(force) {
+  const expanded = els.splitMenuToggle.getAttribute('aria-expanded') === 'true';
+  const next = typeof force === 'boolean' ? force : !expanded;
+  if (next === expanded) return;
+  els.splitMenuToggle.setAttribute('aria-expanded', String(next));
+  springReveal(els.splitMenu, next, SPRINGS.spatialFast);
+}
+
+function setRouteChips(cls, icon, text) {
+  els.routeChipTop.className = `md-chip top-bar__chip ${cls}`.trim();
+  setIcon(els.routeChipTopIcon, icon);
+  els.routeChipTopText.textContent = text;
+  els.routeChipMobile.className = `md-chip pane-mobile-chip ${cls}`.trim();
+  setIcon(els.routeChipMobileIcon, icon);
+  els.routeChipMobileText.textContent = text;
+}
+
+function generateSixDigitCode() {
+  const arr = new Uint32Array(1);
+  const limit = 4294000000; // Largest multiple of 1,000,000 below 2^32 (zero modulo bias)
+  let v;
+  do {
+    crypto.getRandomValues(arr);
+    v = arr[0];
+  } while (v >= limit);
+  return String(v % 1000000).padStart(6, '0');
+}
+const formatCodeDisplay = (code) => `${code.slice(0, 3)} ${code.slice(3)}`;
+
+function buildShareUrl(code, qrNonce = '', hasPass = false) {
+  const base = env?.lanServer?.lanUrl ? `${env.lanServer.lanUrl}/` : `${location.origin}${location.pathname}`;
+  const parts = [code];
+  if (qrNonce) parts.push(`t=${encodeURIComponent(qrNonce)}`);
+  if (hasPass) parts.push('lock=1');
+  return `${base}#${parts.join('&')}`;
+}
+
+function parseRoomHash(hashStr) {
+  const clean = String(hashStr || '').replace(/^#/, '');
+  const m = clean.match(/^(\d{6})(?:&(.*))?$/);
+  if (!m) return null;
+  const params = new URLSearchParams(m[2] || '');
+  return { code: m[1], qrNonce: params.get('t') || '', locked: params.get('lock') === '1' };
+}
+
+function renderRoomQr() {
+  if (!activeCode || !session || session.role !== 'host') return;
+  const meta = session.getPairingMeta();
+  const shareUrl = buildShareUrl(activeCode, meta.qrNonce, meta.hasPassphrase);
+  els.qrUrlText.textContent = buildShareUrl(activeCode, '', meta.hasPassphrase);
+  loadQrMod().then(({ renderQRToCanvas }) => {
+    try {
+      const styles = getComputedStyle(document.documentElement);
+      renderQRToCanvas(els.qrCanvas, shareUrl, {
+        size: 196,
+        dark: styles.getPropertyValue('--md-sys-qr-ink').trim(),
+        light: styles.getPropertyValue('--md-sys-qr-surface').trim(),
+      });
+    } catch {}
+  }).catch(() => {});
+}
+
+function updatePairingCountdownUI() {
+  if (!session || session.role !== 'host' || !activeCode) {
+    els.pairMetaRow.classList.add('hidden');
+    els.newCodeBtn.classList.add('hidden');
+    return;
+  }
+  const hasConnectedPeer = session.getVerifiedPeers().length > 0;
+  if (hasConnectedPeer) {
+    els.pairMetaRow.classList.add('hidden');
+    els.newCodeBtn.classList.remove('hidden');
+    els.qrStage.classList.toggle('hidden', !qrVisible);
+    return;
+  }
+  els.pairMetaRow.classList.remove('hidden');
+  const meta = session.getPairingMeta();
+  const showNewCode = meta.expired || meta.consumed || meta.locked;
+  els.newCodeBtn.classList.toggle('hidden', !showNewCode);
+
+  if (meta.locked) {
+    els.pairExpiryText.textContent = 'Code locked (max attempts reached)';
+    els.qrRefreshText.textContent = 'Generate a new code';
+    els.qrStage.classList.add('hidden');
+  } else if (meta.consumed) {
+    els.pairExpiryText.textContent = 'Single-use code consumed';
+    els.qrRefreshText.textContent = 'Tap New Code to pair another device';
+    els.qrStage.classList.add('hidden');
+  } else if (meta.expired) {
+    els.pairExpiryText.textContent = 'Pairing code expired (5 min)';
+    els.qrRefreshText.textContent = 'Tap New Code to refresh';
+    els.qrStage.classList.add('hidden');
+  } else {
+    const remSec = Math.ceil(meta.remainingMs / 1000);
+    const mm = Math.floor(remSec / 60);
+    const ss = String(remSec % 60).padStart(2, '0');
+    els.pairExpiryText.textContent = `Single-use · expires in ${mm}:${ss}`;
+    const qrLeft = Math.max(1, 30 - Math.floor((Date.now() - lastQrRotateAt) / 1000));
+    els.qrRefreshText.textContent = `QR rotates in ${qrLeft}s`;
+    els.qrStage.classList.toggle('hidden', !qrVisible);
+  }
+}
+
+function updatePeerUI() {
+  const verified = session ? session.getVerifiedPeers() : [];
+  const rawPeers = session ? session.getPeerList() : [];
+  const connected = verified.length > 0;
+  const route = session ? session.getBestRoute() : 'direct';
+
+  els.dropZone.classList.toggle('is-disabled', !connected);
+  els.sendFilesBtn.disabled = !connected;
+  els.splitMenuToggle.disabled = !connected;
+  els.peerBanner.classList.remove('peer-status-row--error', 'peer-status-row--connected');
+  const railLbl = els.railQuickBtn.querySelector('.nav-rail-fab__label');
+  if (railLbl) railLbl.textContent = connected ? 'Send Files' : 'Quick Share';
+  syncContextFab();
+  updatePairingCountdownUI();
+
+  if (!activeCode) {
+    els.safetyCard.classList.add('hidden');
+    activeVerifiedPeer = null;
+    if (env?.transportMode === 'lan-desktop') setRouteChips('md-chip--lan', 'wifi', env.lanEncrypted ? 'Local TLS 1.3' : 'Local Wi-Fi');
+    else setRouteChips('', 'public', 'E2E Ready');
+    return;
+  }
+
+  if (connected) {
+    const p = verified[0];
+    activeVerifiedPeer = p;
+    els.peerLoader.classList.add('hidden');
+    els.peerStatusIcon.classList.remove('hidden');
+    const isLan = env?.transportMode === 'lan-desktop';
+    els.peerBanner.classList.add('peer-status-row--connected');
+    setIcon(els.peerStatusIcon, isLan ? 'wifi' : 'verified_user');
+
+    const names = verified.map((x) => x.name).join(', ');
+    els.peerStatusTitle.textContent = isLan
+      ? `${verified.length} local device${verified.length > 1 ? 's' : ''} connected`
+      : `${verified.length} verified device${verified.length > 1 ? 's' : ''}`;
+    const routeLabel = isLan
+      ? (env.lanEncrypted ? 'Local TLS 1.3' : 'Local Wi-Fi · Direct Speed')
+      : (route === 'lan' ? 'Local Network + E2E' : 'WebRTC DTLS + E2E');
+    els.peerStatusMeta.textContent = `${names} · ${routeLabel}`;
+
+    if (p.safetyNumber) {
+      els.safetyCard.classList.remove('hidden');
+      els.safetyNumberValue.textContent = p.safetyNumber;
+      els.safetyPeerFp.textContent = `${p.name} · Key ${p.fingerprint}${p.trusted ? ' · Trusted' : ' · Unverified'}`;
+      els.safetyTrustBtn.textContent = p.trusted ? 'Trusted' : 'Trust Device';
+      els.safetyTrustBtn.disabled = Boolean(p.trusted);
+    } else {
+      els.safetyCard.classList.add('hidden');
+    }
+
+    setRouteChips(
+      route === 'lan' ? 'md-chip--lan' : 'md-chip--connected',
+      isLan ? 'wifi' : 'lock',
+      isLan ? 'Local Wi-Fi' : 'Verified E2E'
+    );
+  } else {
+    activeVerifiedPeer = null;
+    els.safetyCard.classList.add('hidden');
+    els.peerLoader.classList.remove('hidden');
+    els.peerStatusIcon.classList.add('hidden');
+    els.peerStatusTitle.textContent = rawPeers.length > 0 ? 'Authenticating peer...' : (session?.role === 'host' ? 'Waiting for peer' : 'Connecting to host...');
+    els.peerStatusMeta.textContent = session?.role === 'host'
+      ? 'Scan the rotating QR or enter the 6-digit code on another device'
+      : (env?.transportMode === 'lan-desktop' ? 'Connecting over local Wi-Fi...' : 'Performing ephemeral X25519 + Ed25519 handshake...');
+    setRouteChips('', 'sync', `Room ${formatCodeDisplay(activeCode)}`);
+  }
+}
+
+function showConnectionError(err) {
+  els.peerLoader.classList.add('hidden');
+  els.peerStatusIcon.classList.remove('hidden');
+  setIcon(els.peerStatusIcon, 'error');
+  els.peerBanner.classList.add('peer-status-row--error');
+
+  const code = err?.code || '';
+  if (code === 'self-join-forbidden') {
+    els.peerStatusTitle.textContent = "You can't join your own room on this device.";
+    els.peerStatusMeta.textContent = 'Open DirectDrop on a second device to pair with this room.';
+  } else if (code === 'decrypt-failed' || code === 'wrong-password') {
+    els.peerStatusTitle.textContent = 'Passphrase mismatch';
+    els.peerStatusMeta.textContent = 'Leave and rejoin using the exact passphrase set by the sender.';
+  } else if (code === 'code-expired' || code === 'qr-expired') {
+    els.peerStatusTitle.textContent = 'Pairing code expired';
+    els.peerStatusMeta.textContent = err.message || 'Ask the host to generate a fresh code.';
+  } else if (code === 'code-used') {
+    els.peerStatusTitle.textContent = 'Single-use code already used';
+    els.peerStatusMeta.textContent = 'Ask the host to tap New Code to pair another device.';
+  } else if (code === 'too-many-attempts') {
+    els.peerStatusTitle.textContent = 'Too many failed attempts';
+    els.peerStatusMeta.textContent = 'Pairing is locked for security. Ask the host for a new code.';
+  } else if (code === 'impersonation-detected' || code === 'tamper-detected' || code === 'device-revoked') {
+    els.peerStatusTitle.textContent = 'Security verification failed';
+    els.peerStatusMeta.textContent = err.message || 'Peer could not be verified.';
+  } else if (code === 'relay-failed') {
+    els.peerStatusTitle.textContent = 'Signaling relays unreachable';
+    els.peerStatusMeta.textContent = 'Check your internet connection or use Desktop LAN mode.';
+  } else {
+    els.peerStatusTitle.textContent = 'Connection failed';
+    els.peerStatusMeta.textContent = err?.message || 'Strict firewall or NAT blocked direct P2P.';
+  }
+  setRouteChips('md-chip--error', 'warning', 'Connection issue');
+}
+
+async function startHostRoom(code, password = '', restoreState = null) {
+  stopQrScanner();
+  hideJoinError();
+  activeCode = code;
+  lastQrRotateAt = Date.now();
+  const baseHash = `#${code}`;
+  if (location.hash !== baseHash) history.replaceState(null, '', baseHash);
+
+  els.shareIdle.classList.add('hidden');
+  els.roomActive.classList.remove('hidden');
+  els.roomCodeDisplay.textContent = formatCodeDisplay(code);
+  els.toggleQrBtn.classList.remove('hidden');
+  qrVisible = true;
+  els.toggleQrBtn.setAttribute('aria-pressed', 'true');
+
+  setView('share');
+  engine.detachRoom();
+
+  clearInterval(countdownTimer);
+  countdownTimer = setInterval(() => { if (!document.hidden) updatePairingCountdownUI(); }, 1000);
+
+  try {
+    const joined = await session.hostRoom(code, password, restoreState);
+    if (!joined) return;
+    renderRoomQr();
+    updatePeerUI();
+  } catch (err) {
+    showConnectionError(err);
+  }
+}
+
+async function startJoinRoom(code, password = '', qrNonce = '') {
+  stopQrScanner();
+  hideJoinError();
+
+  if (await session.isLocalDeviceHosting(code)) {
+    showJoinError("You can't join your own room on this device.");
+    setView('join');
+    return;
+  }
+
+  activeCode = code;
+  const baseHash = `#${code}`;
+  if (location.hash !== baseHash) history.replaceState(null, '', baseHash);
+
+  els.shareIdle.classList.add('hidden');
+  els.roomActive.classList.remove('hidden');
+  els.roomCodeDisplay.textContent = formatCodeDisplay(code);
+  els.qrStage.classList.add('hidden');
+  els.toggleQrBtn.classList.add('hidden');
+
+  setView('share');
+  updatePeerUI();
+  engine.detachRoom();
+
+  try {
+    const joined = await session.joinRoomAsPeer(code, password, qrNonce);
+    if (!joined) return;
+    updatePeerUI();
+  } catch (err) {
+    const c = err?.code || '';
+    if (c === 'self-join-forbidden' || c === 'room-not-found' || c === 'code-expired' || c === 'qr-expired' || c === 'code-used' || c === 'too-many-attempts' || c === 'decrypt-failed') {
+      await leaveRoom(false);
+      setView('join');
+      els.joinCodeInput.value = formatCodeDisplay(code);
+      if (c === 'decrypt-failed') {
+        els.joinPassField.classList.remove('hidden');
+        els.toggleJoinPassBtn.setAttribute('aria-expanded', 'true');
+        els.joinPassInput.focus();
+      } else {
+        els.joinCodeInput.focus();
+        els.joinCodeInput.select();
+      }
+      showJoinError(err?.message || 'Could not connect with that code.');
+      return;
+    }
+    showConnectionError(err);
+  }
+}
+
+async function leaveRoom(notify = true) {
+  clearInterval(countdownTimer);
+  countdownTimer = null;
+  toggleSplitMenu(false);
+  if (engine) { engine.detachRoom(); engine.revokeAllUrls(); }
+  if (session) await session.leave(true);
+  activeCode = null;
+  activeVerifiedPeer = null;
+  pendingIdleFiles = [];
+  if (location.hash) history.replaceState(null, '', location.pathname);
+  els.createPassInput.value = '';
+  els.joinPassInput.value = '';
+  els.joinCodeInput.value = '';
+  els.roomActive.classList.add('hidden');
+  els.shareIdle.classList.remove('hidden');
+  updatePeerUI();
+  if (notify) showSnackbar('Left room');
+}
+
+async function refreshTrustedDialog() {
+  if (identity) {
+    els.selfFingerprintText.textContent = identity.fingerprint;
+    els.selfKeyAlgText.textContent = identity.alg === 'LAN-DeviceID' ? 'Local device identity (No-Self-Join active)' : `${identity.alg} non-extractable key in browser IndexedDB`;
+  }
+  const devices = await listTrustedDevices();
+  els.trustedList.replaceChildren();
+  els.trustedEmpty.classList.toggle('hidden', devices.length > 0);
+
+  for (const dev of devices) {
+    const row = document.createElement('div');
+    row.className = 'trusted-row';
+    const info = document.createElement('div');
+    info.className = 'trusted-row__info';
+    const nm = document.createElement('span');
+    nm.className = 'trusted-row__name';
+    const stateLabel = dev.revoked ? ' (Revoked)' : dev.trusted ? ' (Trusted)' : '';
+    nm.textContent = `${dev.name}${stateLabel}`;
+    const fp = document.createElement('span');
+    fp.className = 'trusted-row__fp';
+    fp.textContent = `${dev.fingerprint} · ${dev.alg}`;
+    info.append(nm, fp);
+
+    const actions = document.createElement('div');
+    actions.className = 'transfer-row__actions';
+
+    if (!dev.revoked) {
+      const revBtn = document.createElement('button');
+      revBtn.type = 'button';
+      revBtn.className = 'md-btn md-btn--text';
+      revBtn.textContent = 'Revoke';
+      revBtn.addEventListener('click', async () => {
+        await upsertDeviceTrust({ ...dev, trusted: false, revoked: true });
+        for (const p of session.getPeerList()) {
+          if (p.deviceId === dev.deviceId) session.disconnectPeer(p.id, 'Device revoked');
+        }
+        updatePeerUI();
+        await refreshTrustedDialog();
+        showSnackbar('Device revoked');
+      });
+      actions.appendChild(revBtn);
+    } else {
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'md-btn md-btn--text';
+      delBtn.textContent = 'Unblock';
+      delBtn.addEventListener('click', async () => {
+        await removeDeviceRecord(dev.deviceId);
+        await refreshTrustedDialog();
+        showSnackbar('Device unblocked');
+      });
+      actions.appendChild(delBtn);
+    }
+
+    row.append(info, actions);
+    els.trustedList.appendChild(row);
+  }
+}
+
+function updateTransferCountBadge() {
+  let activeCount = 0;
+  let finishedCount = 0;
+  for (const t of transfers.values()) {
+    if (t.status === 'active' || t.status === 'pending') activeCount++;
+    else finishedCount++;
+  }
+  els.navTransferBadge.textContent = String(activeCount);
+  els.navTransferBadge.classList.toggle('hidden', activeCount === 0);
+  els.transferEmpty.classList.toggle('hidden', transfers.size > 0);
+  els.clearDoneBtn.classList.toggle('hidden', finishedCount === 0);
+}
+
+function createTransferRowBase(info) {
+  const row = document.createElement('div');
+  row.className = 'transfer-row';
+  const top = document.createElement('div');
+  top.className = 'transfer-row__top';
+
+  const dir = document.createElement('div');
+  dir.className = 'transfer-row__dir';
+  dir.setAttribute('aria-hidden', 'true');
+  dir.appendChild(makeIcon(info.direction === 'send' ? 'north_east' : 'south_west'));
+
+  const meta = document.createElement('div');
+  meta.className = 'transfer-row__meta';
+  const nameEl = document.createElement('div');
+  nameEl.className = 'transfer-row__name';
+  nameEl.textContent = info.name;
+  const statsEl = document.createElement('div');
+  statsEl.className = 'transfer-row__stats';
+  statsEl.textContent = `${formatBytes(info.size)} · ${info.statusText || 'Starting'}`;
+  meta.append(nameEl, statsEl);
+
+  const actionsEl = document.createElement('div');
+  actionsEl.className = 'transfer-row__actions';
+
+  top.append(dir, meta, actionsEl);
+  const progressEl = document.createElement('div');
+  progressEl.className = 'md-progress';
+  const barEl = document.createElement('div');
+  barEl.className = 'md-progress__bar';
+  progressEl.appendChild(barEl);
+
+  const approvalEl = document.createElement('div');
+  approvalEl.className = 'approval-actions hidden';
+
+  row.append(top, approvalEl, progressEl);
+  els.transferList.prepend(row);
+  return { row, dir, statsEl, actionsEl, progressEl, barEl, approvalEl };
+}
+
+function upsertTransferRow(info) {
+  let item = transfers.get(info.id);
+  if (!item) {
+    const dom = createTransferRowBase(info);
+    const cancelBtn = document.createElement('button');
+    cancelBtn.type = 'button';
+    cancelBtn.className = 'md-icon-btn md-icon-btn--danger';
+    cancelBtn.setAttribute('aria-label', 'Cancel transfer');
+    cancelBtn.appendChild(makeIcon('close'));
+    cancelBtn.addEventListener('click', () => engine.cancelTransfer(info.id));
+    dom.actionsEl.appendChild(cancelBtn);
+
+    item = { ...info, status: 'active', ...dom };
+    transfers.set(info.id, item);
+  }
+  updateTransferCountBadge();
+  return item;
+}
+
+function onIncomingOffer(offer) {
+  const trustTag = offer.senderTrusted ? 'Trusted' : 'Unverified';
+  const dom = createTransferRowBase({
+    id: offer.id,
+    name: offer.name,
+    size: offer.size,
+    direction: 'receive',
+    statusText: `From ${offer.senderName} (${trustTag} · ${offer.senderFingerprint})`,
+  });
+  dom.progressEl.classList.add('hidden');
+  dom.approvalEl.classList.remove('hidden');
+
+  const acceptBtn = document.createElement('button');
+  acceptBtn.type = 'button';
+  acceptBtn.className = 'md-btn md-btn--filled';
+  acceptBtn.textContent = 'Accept';
+  acceptBtn.addEventListener('click', () => engine.acceptIncoming(offer.id));
+
+  const declineBtn = document.createElement('button');
+  declineBtn.type = 'button';
+  declineBtn.className = 'md-btn md-btn--tonal';
+  declineBtn.textContent = 'Decline';
+  declineBtn.addEventListener('click', () => engine.declineIncoming(offer.id));
+
+  dom.approvalEl.append(acceptBtn, declineBtn);
+  const item = { ...offer, direction: 'receive', status: 'pending', ...dom };
+  transfers.set(offer.id, item);
+  updateTransferCountBadge();
+  showSnackbar('Incoming file transfer — review and accept in Transfers');
+  if (getWindowSizeClass() !== 'expanded') setView('transfers');
+}
+
+function onSendAccepted(id) {
+  const item = transfers.get(id);
+  if (!item) return;
+  item.statsEl.textContent = `${formatBytes(item.size)} · Sending...`;
+}
+
+function onTransferAccepted(id) {
+  const item = transfers.get(id);
+  if (!item) return;
+  item.status = 'active';
+  item.approvalEl.classList.add('hidden');
+  item.approvalEl.replaceChildren();
+  item.progressEl.classList.remove('hidden');
+  item.statsEl.textContent = `${formatBytes(item.size)} · Receiving...`;
+
+  const cancelBtn = document.createElement('button');
+  cancelBtn.type = 'button';
+  cancelBtn.className = 'md-icon-btn md-icon-btn--danger';
+  cancelBtn.setAttribute('aria-label', 'Cancel transfer');
+  cancelBtn.appendChild(makeIcon('close'));
+  cancelBtn.addEventListener('click', () => engine.cancelTransfer(id));
+  item.actionsEl.replaceChildren(cancelBtn);
+  updateTransferCountBadge();
+}
+
+function onTransferProgress(id, progress, metrics) {
+  const item = transfers.get(id);
+  if (!item) return;
+  const pct = Math.min(100, Math.round(progress * 100));
+  item.barEl.style.setProperty('--p', String(Math.max(0, Math.min(1, progress))));
+  if (metrics) {
+    const eta = formatEta(metrics.eta);
+    item.statsEl.textContent = `${pct}% · ${formatBytes(metrics.transferred)} / ${formatBytes(metrics.total)} · ${formatSpeed(metrics.speed)}${eta ? ` · ${eta}` : ''}`;
+  } else {
+    item.statsEl.textContent = `${pct}% · ${formatBytes(item.size)}`;
+  }
+}
+
+function onTransferDone(id, details) {
+  const item = transfers.get(id);
+  if (!item) return;
+  item.status = 'done';
+  item.barEl.style.setProperty('--p', '1');
+  item.dir?.classList.add('transfer-row__dir--done');
+  item.progressEl.classList.add('md-progress--done');
+  item.approvalEl.classList.add('hidden');
+
+  const sec = Math.max(0.05, (details.elapsedMs || 50) / 1000);
+  const avgSpeed = formatSpeed((details.size ?? item.size) / sec);
+  const hashBadge = details.verifiedHash ? ` · SHA-256 ok` : '';
+  item.statsEl.textContent = item.direction === 'send'
+    ? `Sent · ${formatBytes(item.size)} · avg ${avgSpeed}${hashBadge}`
+    : details.savedToDisk
+      ? `Saved (${details.filename || item.name}) · ${formatBytes(item.size)} · avg ${avgSpeed}${hashBadge}`
+      : `${details.verifiedHash ? 'Verified' : 'Received'} · ${formatBytes(item.size)} · avg ${avgSpeed}${hashBadge}`;
+
+  item.actionsEl.replaceChildren();
+  if (details.downloadUrl) {
+    const link = document.createElement('a');
+    link.href = details.downloadUrl;
+    link.download = details.filename || item.name;
+    link.className = 'md-btn md-btn--tonal';
+    const lbl = document.createElement('span');
+    lbl.textContent = 'Save';
+    link.append(makeIcon('download'), lbl);
+    item.actionsEl.appendChild(link);
+  } else {
+    const doneIcon = makeIcon('verified');
+    doneIcon.setAttribute('aria-label', 'SHA-256 verified');
+    item.actionsEl.appendChild(doneIcon);
+  }
+  updateTransferCountBadge();
+}
+
+function onTransferEnded(id, reason, isError) {
+  const item = transfers.get(id);
+  if (!item) return;
+  item.status = isError ? 'error' : 'canceled';
+  item.approvalEl.classList.add('hidden');
+  item.progressEl.classList.remove('hidden');
+  item.progressEl.classList.add('md-progress--error');
+  item.dir?.classList.add('transfer-row__dir--error');
+  item.statsEl.textContent = `${formatBytes(item.size)} · ${reason}`;
+  item.actionsEl.replaceChildren();
+  updateTransferCountBadge();
+}
+
+function loadHtml5Qrcode() {
+  if (window.Html5Qrcode) return Promise.resolve(window.Html5Qrcode);
+  if (qrScannerLoader) return qrScannerLoader;
+  qrScannerLoader = new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = 'https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js';
+    s.async = true;
+    s.crossOrigin = 'anonymous';
+    s.onload = () => resolve(window.Html5Qrcode);
+    s.onerror = () => { qrScannerLoader = null; reject(new Error('offline')); };
+    document.head.appendChild(s);
+  });
+  return qrScannerLoader;
+}
+
+const showJoinError = (text) => { els.joinErrorText.textContent = text; els.joinErrorBox.classList.remove('hidden'); };
+const hideJoinError = () => els.joinErrorBox.classList.add('hidden');
+
+async function stopQrScanner() {
+  if (html5Qr) {
+    try { await html5Qr.stop(); } catch {}
+    try { html5Qr.clear(); } catch {}
+    html5Qr = null;
+  }
+  els.qrScannerBox.classList.add('hidden');
+  els.scanQrBtn.querySelector('span:last-child').textContent = 'Scan QR Code';
+}
+
+async function toggleQrScanner() {
+  if (html5Qr) { await stopQrScanner(); return; }
+  hideJoinError();
+  if (!env.supportsCameraQr) {
+    showJoinError('In-browser camera scanning requires HTTPS. Scan with your phone camera app or enable TLS.');
+    return;
+  }
+  els.scanQrBtn.querySelector('span:last-child').textContent = 'Loading camera...';
+  try {
+    const Html5Qrcode = await loadHtml5Qrcode();
+    els.qrScannerBox.classList.remove('hidden');
+    els.scanQrBtn.querySelector('span:last-child').textContent = 'Stop Camera';
+    html5Qr = new Html5Qrcode('qrScannerBox');
+    await html5Qr.start(
+      { facingMode: 'environment' },
+      { fps: 12, qrbox: { width: 220, height: 220 } },
+      (decoded) => {
+        const hashIdx = decoded.indexOf('#');
+        const parsed = parseRoomHash(hashIdx >= 0 ? decoded.slice(hashIdx) : decoded);
+        if (parsed) {
+          stopQrScanner();
+          if (parsed.locked && !els.joinPassInput.value.trim()) {
+            els.joinCodeInput.value = formatCodeDisplay(parsed.code);
+            els.joinCodeInput.dataset.pendingQrNonce = parsed.qrNonce;
+            els.joinPassField.classList.remove('hidden');
+            els.toggleJoinPassBtn.setAttribute('aria-expanded', 'true');
+            showJoinError('This room is locked. Enter the passphrase to connect.');
+            els.joinPassInput.focus();
+          } else {
+            startJoinRoom(parsed.code, els.joinPassInput.value.trim(), parsed.qrNonce);
+          }
+        }
+      }
+    );
+  } catch (err) {
+    await stopQrScanner();
+    showJoinError(err?.message === 'offline' ? 'Camera QR scanner requires internet on first load. Enter the 6-digit code instead.' : 'Camera permission was denied or no camera was detected.');
+  }
+}
+
+
+async function pollOpenLanRooms() {
+  if (env?.transportMode !== 'lan-desktop' || !identity || document.hidden || activeCode) return;
+  try {
+    const res = await fetch('/api/lan/rooms', { cache: 'no-store' });
+    if (!res.ok) return;
+    const rooms = await res.json();
+    const joinable = Array.isArray(rooms)
+      ? rooms.filter((r) => r.hostDeviceId !== identity.deviceId && r.code !== activeCode)
+      : [];
+
+    const targets = [
+      { sec: els.nearbyRoomsSection, list: els.nearbyRoomsList },
+      { sec: els.joinNearbyRoomsSection, list: els.joinNearbyRoomsList },
+    ];
+
+    for (const { sec, list } of targets) {
+      sec.classList.toggle('hidden', joinable.length === 0);
+      list.replaceChildren();
+      for (const r of joinable) {
+        const row = document.createElement('div');
+        row.className = 'nearby-row';
+
+        const info = document.createElement('div');
+        info.className = 'nearby-row__info';
+        const ic = makeIcon(r.locked ? 'lock' : 'wifi');
+
+        const txt = document.createElement('div');
+        const nm = document.createElement('div');
+        nm.className = 'nearby-row__name';
+        nm.textContent = r.hostName;
+        const meta = document.createElement('div');
+        meta.className = 'nearby-row__meta';
+        meta.textContent = r.locked ? `Room ${formatCodeDisplay(r.code)} · Passphrase required` : `Room ${formatCodeDisplay(r.code)} · Instant Wi-Fi`;
+        txt.append(nm, meta);
+        info.append(ic, txt);
+
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'md-btn md-btn--filled';
+        btn.textContent = 'Connect';
+        btn.addEventListener('click', () => {
+          if (r.locked) {
+            setView('join');
+            els.joinCodeInput.value = formatCodeDisplay(r.code);
+            els.joinCodeInput.dataset.pendingQrNonce = r.qrNonce || '';
+            els.joinPassField.classList.remove('hidden');
+            els.toggleJoinPassBtn.setAttribute('aria-expanded', 'true');
+            els.joinPassInput.focus();
+            showJoinError('Enter the passphrase to connect.');
+          } else {
+            startJoinRoom(r.code, '', r.qrNonce || '');
+          }
+        });
+
+        row.append(info, btn);
+        list.appendChild(row);
+      }
+    }
+  } catch {}
+}
+
+async function pollNearbyDesktops() {
+  if (env?.transportMode !== 'lan-desktop' || document.hidden || activeCode) return;
+  try {
+    const res = await fetch('/api/lan/peers', { cache: 'no-store' });
+    if (!res.ok) return;
+    const peers = await res.json();
+    if (!Array.isArray(peers) || peers.length === 0) { els.nearbyDesktopSection.classList.add('hidden'); return; }
+    els.nearbyDesktopSection.classList.remove('hidden');
+    els.nearbyDesktopList.replaceChildren();
+    for (const p of peers) {
+      const row = document.createElement('div');
+      row.className = 'nearby-row';
+      const info = document.createElement('div');
+      info.className = 'nearby-row__info';
+      const ic = makeIcon('computer');
+      const txt = document.createElement('div');
+      const nm = document.createElement('div');
+      nm.className = 'nearby-row__name';
+      nm.textContent = p.name;
+      const meta = document.createElement('div');
+      meta.className = 'nearby-row__meta';
+      meta.textContent = `${p.os} · ${p.ip}:${p.port}`;
+      txt.append(nm, meta);
+      info.append(ic, txt);
+      const link = document.createElement('a');
+      link.className = 'md-btn md-btn--tonal';
+      link.textContent = 'Open';
+      link.href = `${p.encrypted ? 'https' : 'http'}://${p.ip}:${p.port}`;
+      row.append(info, link);
+      els.nearbyDesktopList.appendChild(row);
+    }
+  } catch {}
+}
+
+function appendKvRow(dl, label, value) {
+  const dt = document.createElement('dt'); dt.textContent = label;
+  const dd = document.createElement('dd'); dd.textContent = value;
+  dl.append(dt, dd);
+}
+
+async function init() {
+  // Paint & bind core UI synchronously on frame 0 before any async I/O
+  applyAppearance();
+  setView('share');
+  updateTransferCountBadge();
+
+  els.navButtons.forEach((btn) => btn.addEventListener('click', () => setView(btn.dataset.nav)));
+  els.themeBtn.addEventListener('click', () => setDialog(els.themeBackdrop, els.themeDialog, true, els.themeBtn));
+  els.themeCloseBtn.addEventListener('click', () => setDialog(els.themeBackdrop, els.themeDialog, false));
+  els.themeBackdrop.addEventListener('click', (e) => { if (e.target === els.themeBackdrop) setDialog(els.themeBackdrop, els.themeDialog, false); });
+  els.infoBtn.addEventListener('click', () => {
+    if (!els.devAvatarImg.src && els.devAvatarImg.dataset.src) {
+      els.devAvatarImg.src = els.devAvatarImg.dataset.src;
+    }
+    setDialog(els.infoBackdrop, els.infoDialog, true, els.infoBtn);
+  });
+  els.infoCloseBtn.addEventListener('click', () => setDialog(els.infoBackdrop, els.infoDialog, false));
+  els.infoBackdrop.addEventListener('click', (e) => { if (e.target === els.infoBackdrop) setDialog(els.infoBackdrop, els.infoDialog, false); });
+  document.querySelectorAll('[data-theme-opt]').forEach((b) => b.addEventListener('click', () => { localStorage.setItem('dd-theme', b.dataset.themeOpt); applyAppearance(); }));
+  document.querySelectorAll('[data-scheme-opt]').forEach((b) => b.addEventListener('click', () => { localStorage.setItem('dd-scheme', b.dataset.schemeOpt); applyAppearance(); }));
+
+  env = await detectEnvironment();
+
+  const isLanMode = env.transportMode === 'lan-desktop';
+  if (!isLanMode && !env.supportsWebCrypto) {
+    els.securityStrip.classList.add('security-strip--warn');
+    setIcon(els.securityStripIcon, 'gpp_bad');
+    els.securityStripTitle.textContent = 'HTTPS Required';
+    els.createRoomBtn.disabled = true;
+    els.joinBtn.disabled = true;
+    return;
+  }
+
+  identity = await getDeviceIdentity(!isLanMode);
+
+  session = new PeerSession(env, identity, {
+    onRoomReady: () => engine.attachRoom(),
+    onQrRotate: () => { lastQrRotateAt = Date.now(); renderRoomQr(); updatePairingCountdownUI(); },
+    onPairingUpdate: () => updatePairingCountdownUI(),
+    onPeerJoin: (peerId, pc) => { engine.registerPeer(peerId, pc); updatePeerUI(); },
+    onPeerLeave: (peerId, reason) => { engine.unregisterPeer(peerId); updatePeerUI(); showSnackbar(reason || 'Peer disconnected'); },
+    onPeersChange: () => updatePeerUI(),
+    onError: (err) => showConnectionError(err),
+  });
+
+  engine = new TransferEngine(session, identity, env, {
+    onPeerAuthenticated: () => {
+      qrVisible = false;
+      els.toggleQrBtn.setAttribute('aria-pressed', 'false');
+      updatePeerUI();
+      showSnackbar(env.transportMode === 'lan-desktop' ? 'Connected! Ready to send' : 'Connected & encrypted');
+      if (pendingIdleFiles.length > 0) {
+        const queued = pendingIdleFiles.splice(0);
+        engine.sendFiles(queued);
+      }
+    },
+    onAuthError: async (err) => {
+      if (err?.code === 'self-join-forbidden') {
+        await leaveRoom(false);
+        setView('join');
+        showJoinError("You can't join your own room on this device.");
+        return;
+      }
+      showConnectionError(err);
+    },
+    onTransferStart: (info) => upsertTransferRow(info),
+    onIncomingOffer,
+    onSendAccepted,
+    onTransferAccepted,
+    onTransferProgress,
+    onTransferDone,
+    onTransferCanceled: (id, reason) => onTransferEnded(id, reason, false),
+    onTransferError: (id, reason) => onTransferEnded(id, reason, true),
+  });
+
+  const sec = session.getSecuritySummary();
+  els.securityStrip.classList.remove('security-strip--warn');
+  setIcon(els.securityStripIcon, sec.icon || 'verified_user');
+  els.securityStripTitle.textContent = sec.title;
+
+  const modeText = env.transportMode === 'lan-desktop'
+    ? (env.lanEncrypted ? 'Desktop LAN (TLS 1.3)' : 'Desktop LAN (HTTP)')
+    : 'Serverless WebRTC';
+  els.drawerEnvTitle.textContent = env.isDesktop ? `Desktop · ${env.os}` : `${env.os} · ${env.browser}`;
+  els.drawerEnvMeta.textContent = env.lanServer ? `LAN ${env.lanServer.lanIp}:${env.lanServer.port}` : `${env.browser} · ${modeText}`;
+
+  els.infoEnvKv.replaceChildren();
+  appendKvRow(els.infoEnvKv, 'Mode', modeText);
+  appendKvRow(els.infoEnvKv, 'Encryption', isLanMode ? (env.lanEncrypted ? 'LAN TLS 1.3' : 'Off on Local LAN (Fast Mode)') : 'WebRTC DTLS + X25519 + AES-256-GCM');
+  appendKvRow(els.infoEnvKv, 'Device Identity', `${identity.alg} (${identity.fingerprint})`);
+  appendKvRow(els.infoEnvKv, 'File Verification', 'SHA-256 · Max 2 GiB');
+  appendKvRow(els.infoEnvKv, 'Environment', `${env.isDesktop ? 'Desktop' : 'Mobile'} (${env.os} · ${env.browser})`);
+  appendKvRow(els.infoEnvKv, 'Direct to Disk', env.supportsFileSystemAccess ? 'Supported (Non-Overwriting)' : 'Verified Save Button');
+  if (env.lanServer) appendKvRow(els.infoEnvKv, 'Local Address', env.lanServer.lanUrl);
+
+  els.devAvatarImg.addEventListener('error', () => {
+    els.devAvatarImg.classList.add('hidden');
+    els.devAvatarFallback.classList.remove('hidden');
+  });
+
+  if (!env.supportsFileSystemAccess) {
+    els.menuDiskToggle.disabled = true;
+    els.menuDiskMeta.textContent = 'Desktop Chromium';
+  }
+  if (!env.supportsCameraQr) {
+    els.cameraHint.textContent = 'Camera scanning requires HTTPS. Use GitHub Pages or Desktop LAN TLS 1.3.';
+  }
+
+  els.railQuickBtn.addEventListener('click', () => {
+    if (!activeCode) startHostRoom(generateSixDigitCode(), els.createPassInput.value.trim());
+    else if (session.getVerifiedPeers().length > 0) els.fileInput.click();
+    else setView('share');
+  });
+  els.contextFab.addEventListener('click', () => els.fileInput.click());
+
+  els.toggleCreatePassBtn.addEventListener('click', () => {
+    const isNowHidden = els.createPassField.classList.toggle('hidden');
+    els.toggleCreatePassBtn.setAttribute('aria-expanded', String(!isNowHidden));
+    if (!isNowHidden) els.createPassInput.focus();
+  });
+  els.createRoomBtn.addEventListener('click', () => startHostRoom(generateSixDigitCode(), els.createPassInput.value.trim()));
+
+  if (typeof navigator.share === 'function' && !env.isDesktop) {
+    setIcon(els.copyLinkIcon, 'share');
+    els.copyLinkLabel.textContent = 'Share';
+  }
+
+  els.copyCodeTapBtn.addEventListener('click', async () => {
+    if (!activeCode) return;
+    try { await navigator.clipboard.writeText(activeCode); showSnackbar('Room code copied'); }
+    catch { showSnackbar(`Code: ${formatCodeDisplay(activeCode)}`); }
+  });
+
+  els.copyLinkBtn.addEventListener('click', async () => {
+    if (!activeCode) return;
+    const meta = session.getPairingMeta();
+    const url = buildShareUrl(activeCode, meta.qrNonce, meta.hasPassphrase);
+    if (typeof navigator.share === 'function' && !env.isDesktop) {
+      try {
+        await navigator.share({ title: 'DirectDrop Room', text: `Connect to my DirectDrop room (${formatCodeDisplay(activeCode)})`, url });
+        return;
+      } catch (e) {
+        if (e?.name === 'AbortError') return;
+      }
+    }
+    try { await navigator.clipboard.writeText(url); showSnackbar('Link copied — send to connect'); }
+    catch { showSnackbar('Could not access clipboard'); }
+  });
+  els.toggleQrBtn.addEventListener('click', () => {
+    qrVisible = !qrVisible;
+    els.toggleQrBtn.setAttribute('aria-pressed', String(qrVisible));
+    updatePairingCountdownUI();
+  });
+  els.newCodeBtn.addEventListener('click', async () => {
+    if (session.getVerifiedPeers().length === 0) {
+      const pass = session.passphrase || '';
+      await startHostRoom(generateSixDigitCode(), pass);
+      showSnackbar('New pairing code generated');
+      return;
+    }
+    await session.refreshPairingWindow();
+    lastQrRotateAt = Date.now();
+    qrVisible = true;
+    els.toggleQrBtn.setAttribute('aria-pressed', 'true');
+    renderRoomQr();
+    updatePairingCountdownUI();
+    showSnackbar('Pairing window refreshed for another device');
+  });
+  els.leaveRoomBtn.addEventListener('click', () => leaveRoom(true));
+
+  els.safetyTrustBtn.addEventListener('click', async () => {
+    if (!activeVerifiedPeer) return;
+    await upsertDeviceTrust({
+      deviceId: activeVerifiedPeer.deviceId,
+      fingerprint: activeVerifiedPeer.fingerprint,
+      name: activeVerifiedPeer.name,
+      trusted: true,
+      revoked: false,
+    });
+    activeVerifiedPeer.trusted = true;
+    updatePeerUI();
+    showSnackbar('Device marked as trusted');
+  });
+  els.safetyRevokeBtn.addEventListener('click', async () => {
+    if (!activeVerifiedPeer) return;
+    await upsertDeviceTrust({
+      deviceId: activeVerifiedPeer.deviceId,
+      fingerprint: activeVerifiedPeer.fingerprint,
+      name: activeVerifiedPeer.name,
+      trusted: false,
+      revoked: true,
+    });
+    session.disconnectPeer(activeVerifiedPeer.id, 'Device revoked');
+    updatePeerUI();
+    showSnackbar('Device revoked and disconnected');
+  });
+
+  els.sendFilesBtn.addEventListener('click', () => els.fileInput.click());
+  els.splitMenuToggle.addEventListener('click', (e) => { e.stopPropagation(); toggleSplitMenu(); });
+  els.menuSendFolder.addEventListener('click', () => { toggleSplitMenu(false); els.folderInput.click(); });
+  els.menuPasteClip.addEventListener('click', async () => {
+    toggleSplitMenu(false);
+    if (!navigator.clipboard?.read) { showSnackbar('Press Ctrl+V to paste a file'); return; }
+    try {
+      const items = await navigator.clipboard.read();
+      const files = [];
+      for (const item of items) {
+        for (const type of item.types) {
+          if (type.startsWith('image/') || type === 'text/plain') {
+            const blob = await item.getType(type);
+            files.push(new File([blob], `clipboard-${Date.now()}.${type.split('/')[1] || 'bin'}`, { type }));
+            break;
+          }
+        }
+      }
+      if (files.length) engine.sendFiles(files); else showSnackbar('No file in clipboard');
+    } catch { showSnackbar('Press Ctrl+V to paste a file'); }
+  });
+  els.menuDiskToggle.addEventListener('click', async () => {
+    if (!env.supportsFileSystemAccess) return;
+    toggleSplitMenu(false);
+    if (engine.saveDirHandle) {
+      engine.saveDirHandle = null; els.menuDiskMeta.textContent = 'Off';
+      showSnackbar('Verified save buttons restored'); return;
+    }
+    try {
+      const dirHandle = await window.showDirectoryPicker({ mode: 'readwrite' });
+      engine.saveDirHandle = dirHandle; els.menuDiskMeta.textContent = dirHandle.name;
+      showSnackbar(`Non-overwriting disk saves enabled (${dirHandle.name})`);
+    } catch {}
+  });
+
+  els.fileInput.addEventListener('change', (e) => { if (e.target.files?.length) engine.sendFiles(e.target.files); e.target.value = ''; });
+  els.folderInput.addEventListener('change', (e) => { if (e.target.files?.length) engine.sendFiles(e.target.files); e.target.value = ''; });
+
+  
+  els.sharePane.addEventListener('dragover', (e) => {
+    if (activeCode) return;
+    e.preventDefault();
+    els.sharePane.classList.add('is-idle-dragover');
+  });
+  els.sharePane.addEventListener('dragleave', (e) => {
+    if (e.target === els.sharePane) els.sharePane.classList.remove('is-idle-dragover');
+  });
+  els.sharePane.addEventListener('drop', (e) => {
+    els.sharePane.classList.remove('is-idle-dragover');
+    if (activeCode) return;
+    e.preventDefault();
+    const files = [...(e.dataTransfer?.files || [])];
+    if (files.length) {
+      pendingIdleFiles = files;
+      startHostRoom(generateSixDigitCode(), els.createPassInput.value.trim());
+      showSnackbar(`Room ready — ${files.length} file${files.length > 1 ? 's' : ''} queued to send on connect`);
+    }
+  });
+
+  els.dropZone.addEventListener('dragover', (e) => { e.preventDefault(); if (!els.dropZone.classList.contains('is-disabled')) els.dropZone.classList.add('is-dragover'); });
+  els.dropZone.addEventListener('dragleave', () => els.dropZone.classList.remove('is-dragover'));
+  els.dropZone.addEventListener('drop', (e) => {
+    e.preventDefault(); els.dropZone.classList.remove('is-dragover');
+    if (!els.dropZone.classList.contains('is-disabled') && e.dataTransfer?.files?.length) engine.sendFiles(e.dataTransfer.files);
+  });
+
+  els.toggleJoinPassBtn.addEventListener('click', () => {
+    const isNowHidden = els.joinPassField.classList.toggle('hidden');
+    els.toggleJoinPassBtn.setAttribute('aria-expanded', String(!isNowHidden));
+    if (!isNowHidden) els.joinPassInput.focus();
+  });
+
+  els.joinCodeInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Backspace' && els.joinCodeInput.selectionStart === 4 && els.joinCodeInput.selectionEnd === 4 && els.joinCodeInput.value[3] === ' ') {
+      e.preventDefault();
+      const digits = els.joinCodeInput.value.replace(/\D/g, '');
+      const next = digits.slice(0, 2) + digits.slice(3);
+      els.joinCodeInput.value = next.length > 3 ? `${next.slice(0, 3)} ${next.slice(3)}` : next;
+      els.joinCodeInput.setSelectionRange(2, 2);
+    }
+  });
+
+  els.joinCodeInput.addEventListener('input', () => {
+    hideJoinError();
+    const raw = els.joinCodeInput.value.trim();
+    // Smart paste: allow pasting a full DirectDrop share link directly into the code box!
+    const hashIdx = raw.indexOf('#');
+    if (hashIdx >= 0) {
+      const parsed = parseRoomHash(raw.slice(hashIdx));
+      if (parsed) {
+        els.joinCodeInput.value = formatCodeDisplay(parsed.code);
+        if (parsed.locked && !els.joinPassInput.value.trim()) {
+          els.joinCodeInput.dataset.pendingQrNonce = parsed.qrNonce;
+          els.joinPassField.classList.remove('hidden');
+          els.toggleJoinPassBtn.setAttribute('aria-expanded', 'true');
+          els.joinPassInput.focus();
+          showJoinError('This room is locked. Enter the passphrase to connect.');
+        } else {
+          startJoinRoom(parsed.code, els.joinPassInput.value.trim(), parsed.qrNonce);
+        }
+        return;
+      }
+    }
+
+    delete els.joinCodeInput.dataset.pendingQrNonce;
+    const digits = raw.replace(/\D/g, '').slice(0, 6);
+    const formatted = digits.length > 3 ? `${digits.slice(0, 3)} ${digits.slice(3)}` : digits;
+    if (els.joinCodeInput.value !== formatted) {
+      els.joinCodeInput.value = formatted;
+    }
+
+    // Auto-connect immediately as soon as 6 digits are entered (unless passphrase box is open & empty)
+    const passOpen = !els.joinPassField.classList.contains('hidden');
+    if (digits.length === 6 && (!passOpen || els.joinPassInput.value.trim().length > 0)) {
+      startJoinRoom(digits, els.joinPassInput.value.trim(), '');
+    }
+  });
+  els.joinForm.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const code = els.joinCodeInput.value.replace(/\D/g, '');
+    if (code.length !== 6) { showJoinError('Enter a valid 6-digit room code.'); els.joinCodeInput.focus(); return; }
+    const qrNonce = els.joinCodeInput.dataset.pendingQrNonce || '';
+    delete els.joinCodeInput.dataset.pendingQrNonce;
+    startJoinRoom(code, els.joinPassInput.value.trim(), qrNonce);
+  });
+  els.scanQrBtn.addEventListener('click', toggleQrScanner);
+
+  els.clearDoneBtn.addEventListener('click', () => {
+    for (const [id, item] of transfers.entries()) {
+      if (item.status !== 'active' && item.status !== 'pending') {
+        engine.revokeTransferUrl(id);
+        item.row.remove();
+        transfers.delete(id);
+      }
+    }
+    updateTransferCountBadge();
+  });
+
+  els.trustBtn.addEventListener('click', async () => {
+    await refreshTrustedDialog();
+    setDialog(els.trustBackdrop, els.trustDialog, true, els.trustBtn);
+  });
+  els.trustCloseBtn.addEventListener('click', () => setDialog(els.trustBackdrop, els.trustDialog, false));
+  els.trustBackdrop.addEventListener('click', (e) => { if (e.target === els.trustBackdrop) setDialog(els.trustBackdrop, els.trustDialog, false); });
+
+
+
+
+  document.addEventListener('click', () => toggleSplitMenu(false));
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Tab' && openDialogEl) {
+      const focusables = getFocusable(openDialogEl);
+      if (focusables.length) {
+        const first = focusables[0], last = focusables[focusables.length - 1];
+        if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+        else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+      }
+      return;
+    }
+    if (e.key === 'Escape') {
+      toggleSplitMenu(false);
+      if (!els.trustBackdrop.classList.contains('hidden')) setDialog(els.trustBackdrop, els.trustDialog, false);
+      if (!els.themeBackdrop.classList.contains('hidden')) setDialog(els.themeBackdrop, els.themeDialog, false);
+      if (!els.infoBackdrop.classList.contains('hidden')) setDialog(els.infoBackdrop, els.infoDialog, false);
+    }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'o' && activeCode && session.getVerifiedPeers().length > 0) {
+      e.preventDefault(); els.fileInput.click();
+    }
+  });
+  document.addEventListener('paste', (e) => {
+    if (!activeCode || session.getVerifiedPeers().length === 0 || e.target?.tagName === 'INPUT') return;
+    const files = [...(e.clipboardData?.files || [])];
+    if (files.length) { e.preventDefault(); engine.sendFiles(files); showSnackbar(`Offering ${files.length} pasted file${files.length > 1 ? 's' : ''}`); }
+  });
+
+  async function handleIncomingHash(hashStr) {
+    const parsed = parseRoomHash(hashStr);
+    if (!parsed) return;
+    const tabHost = getTabHostState();
+    if (tabHost && tabHost.roomCode === parsed.code && tabHost.hostDeviceId === identity.deviceId && (env.transportMode === 'lan-desktop' || !tabHost.hasPassphrase)) {
+      await startHostRoom(parsed.code, '', tabHost);
+      showSnackbar('Host session restored');
+      return;
+    }
+    if (await session.isLocalDeviceHosting(parsed.code)) {
+      setView('join');
+      showJoinError("You can't join your own room on this device.");
+      return;
+    }
+    if (parsed.locked) {
+      setView('join');
+      els.joinCodeInput.value = formatCodeDisplay(parsed.code);
+      els.joinCodeInput.dataset.pendingQrNonce = parsed.qrNonce;
+      els.joinPassField.classList.remove('hidden');
+      els.toggleJoinPassBtn.setAttribute('aria-expanded', 'true');
+      els.joinPassInput.focus();
+      showJoinError('This room requires a passphrase. Enter it below to connect.');
+      return;
+    }
+    await startJoinRoom(parsed.code, '', parsed.qrNonce);
+  }
+
+  window.addEventListener('hashchange', () => {
+    const parsed = parseRoomHash(location.hash);
+    if (parsed && parsed.code !== activeCode) handleIncomingHash(location.hash);
+  });
+
+  window.addEventListener('offline', () => { if (env.transportMode !== 'lan-desktop') showSnackbar('You are offline'); });
+  window.addEventListener('online', () => { if (env.transportMode !== 'lan-desktop') showSnackbar('Back online'); });
+
+  setView('share');
+  updatePeerUI();
+  updateTransferCountBadge();
+
+  if (env.transportMode === 'lan-desktop') {
+    pollOpenLanRooms();
+    pollNearbyDesktops();
+    setInterval(pollOpenLanRooms, 2000);
+    setInterval(pollNearbyDesktops, 4000);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden && !activeCode) { pollOpenLanRooms(); pollNearbyDesktops(); } });
+  }
+
+  if (location.hash) {
+    await handleIncomingHash(location.hash);
+  } else {
+    const tabHost = getTabHostState();
+    if (tabHost && tabHost.hostDeviceId === identity.deviceId && (env.transportMode === 'lan-desktop' || !tabHost.hasPassphrase)) {
+      await startHostRoom(tabHost.roomCode, '', tabHost);
+      showSnackbar('Host session restored');
+    }
+  }
+}
+init().catch((err) => {
+  try {
+    els.securityStrip.classList.add('security-strip--warn');
+    setIcon(els.securityStripIcon, 'error');
+    els.securityStripTitle.textContent = err?.message || 'App failed to start';
+  } catch {}
+});
