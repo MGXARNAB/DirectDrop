@@ -832,3 +832,26 @@ button, a, .md-btn, .md-icon-btn, .nav-item, .disclosure-row, .md-fab, .md-btn-g
   .surface-pane { padding: var(--md-sys-space-4); gap: var(--md-sys-space-4); border-radius: 24px; }
   .drop-zone { padding: var(--md-sys-space-5) var(--md-sys-space-3); }
 }
+
+/* Connection Auto-Pause & QR Rotation Feedback */
+.peer-status-row--paused {
+  background: var(--md-sys-color-surface-container-high);
+  border: 1px solid var(--md-sys-color-outline-variant);
+}
+.peer-status-row--paused .md-icon {
+  color: var(--md-sys-color-on-surface-variant);
+}
+.peer-status-row #resumeConnBtn {
+  margin-left: auto;
+  flex-shrink: 0;
+}
+@keyframes qr-rotate-pulse {
+  0% { opacity: 0.45; transform: scale(0.97); }
+  100% { opacity: 1; transform: scale(1); }
+}
+.qr-frame.is-rotating {
+  animation: qr-rotate-pulse 320ms var(--md-sys-motion-spatial-fast-ease);
+}
+@media (prefers-reduced-motion: reduce) {
+  .qr-frame.is-rotating { animation: none; }
+}
