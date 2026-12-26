@@ -407,7 +407,7 @@ class LanRoomHub:
             slots = {}
             for rpid in receivers:
                 ticket = secrets.token_urlsafe(24)
-                slots[ticket] = {"peer_id": rpid, "queue": queue.Queue(maxsize=PIPE_MAX_CHUNKS), "claimed": False, "done": False}
+                slots[ticket] = {"peer_id": rpid, "queue": queue.Queue(maxsize=PIPE_MAX_CHUNKS), "claimed": False, "done": False, "done_ev": threading.Event()}
                 try:
                     room["peers"][rpid]["queue"].put_nowait(("stream", {"id": transfer_id, "from": sender_id, "ticket": ticket}))
                 except queue.Full:
@@ -437,9 +437,16 @@ class LanRoomHub:
                 st["all_ready"].set()
             return st, matched
 
+    def touch_peer(self, room_code: str, peer_id: str) -> None:
+        with self.lock:
+            room = self.rooms.get(room_code)
+            if room and peer_id in room["peers"]:
+                room["peers"][peer_id]["last_seen"] = time.time()
+
     def mark_slot_done(self, room_code: str, transfer_id: str, slot: dict) -> None:
         with self.lock:
             slot["done"] = True
+            slot["done_ev"].set()
             st = self.streams.get(f"{room_code}:{transfer_id}")
             if st and all(s["done"] or not s["claimed"] for s in st["slots"].values()):
                 self.streams.pop(f"{room_code}:{transfer_id}", None)
@@ -765,10 +772,23 @@ def make_handler(hub: LanRoomHub, limiter: SlidingRateLimiter, server_info: dict
                 self.close_connection = True
                 self.end_headers()
                 try:
-                    while True:
+                    self.connection.settimeout(120.0)
+                except OSError:
+                    pass
+                bytes_sent = 0
+                last_touch = time.monotonic()
+                try:
+                    while bytes_sent < st["size"] and not st["canceled"].is_set():
                         chunk = slot["queue"].get(timeout=60.0)
-                        if chunk is None: break
+                        if chunk is None:
+                            break
                         self.wfile.write(chunk)
+                        self.wfile.flush()
+                        bytes_sent += len(chunk)
+                        now_m = time.monotonic()
+                        if now_m - last_touch >= 5.0:
+                            last_touch = now_m
+                            hub.touch_peer(room, slot["peer_id"])
                     self.wfile.flush()
                 except (BrokenPipeError, ConnectionResetError, queue.Empty, OSError):
                     slot["done"] = True
@@ -855,26 +875,55 @@ def make_handler(hub: LanRoomHub, limiter: SlidingRateLimiter, server_info: dict
                     self._send_json({"error": "No receiver attached"}, status=408, close=True); return
                 if not st["all_ready"].is_set():
                     st["all_ready"].wait(timeout=1.5)
+                try:
+                    self.connection.settimeout(120.0)
+                except OSError:
+                    pass
                 active_slots = [s for s in st["slots"].values() if s["claimed"] and not s["done"]]
                 remaining = content_length
+                last_touch = time.monotonic()
                 try:
                     while remaining > 0 and not st["canceled"].is_set():
                         chunk = self.rfile.read(min(PIPE_CHUNK_SIZE, remaining))
-                        if not chunk: break
+                        if not chunk:
+                            break
                         remaining -= len(chunk)
+                        now_m = time.monotonic()
+                        if now_m - last_touch >= 5.0:
+                            last_touch = now_m
+                            hub.touch_peer(room, peer_id)
                         alive = []
                         for slot in active_slots:
                             if slot["done"]: continue
                             while not st["canceled"].is_set() and not slot["done"]:
-                                try: slot["queue"].put(chunk, timeout=0.5); alive.append(slot); break
-                                except queue.Full: continue
+                                try:
+                                    slot["queue"].put(chunk, timeout=0.5)
+                                    alive.append(slot)
+                                    break
+                                except queue.Full:
+                                    continue
                         active_slots = alive
-                        if not active_slots: st["canceled"].set(); break
+                        if not active_slots:
+                            st["canceled"].set()
+                            break
+                    if remaining > 0:
+                        st["canceled"].set()
                 finally:
+                    # Never drop the EOF sentinel on slow Wi-Fi receivers; keep retrying while receiver drains
+                    eof_deadline = time.monotonic() + 60.0
                     for slot in st["slots"].values():
-                        if slot["claimed"]:
-                            try: slot["queue"].put(None, timeout=2.0)
-                            except queue.Full: pass
+                        if not slot["claimed"] or slot["done"]:
+                            continue
+                        while not slot["done"] and time.monotonic() < eof_deadline:
+                            try:
+                                slot["queue"].put(None, timeout=0.5)
+                                break
+                            except queue.Full:
+                                continue
+                    # Wait for receiver socket to finish flushing queued chunks before telling sender "Sent"
+                    if not st["canceled"].is_set():
+                        for slot in active_slots:
+                            slot["done_ev"].wait(timeout=60.0)
                 if st["canceled"].is_set():
                     self._send_json({"canceled": True}, status=499, close=True)
                 else:
