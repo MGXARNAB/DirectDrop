@@ -81,7 +81,7 @@ export async function detectEnvironment() {
     supportsCameraQr,
     supportsWebCrypto,
     isSecureContext: window.isSecureContext,
-    transportMode: lanServer ? 'lan-desktop' : 'webrtc-global',
+    transportMode: 'lan-desktop',
     lanEncrypted: Boolean(lanServer?.encrypted),
     lanServer,
     deviceName: (lanServer?.deviceName && (location.hostname === 'localhost' || location.hostname === '127.0.0.1' || location.hostname === '[::1]')) ? lanServer.deviceName : `${os} ${browser}`,

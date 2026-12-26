@@ -14,7 +14,7 @@ import {
   generateEphemeralKeyPair, deriveSharedBits, computeHandshakeTranscript, deriveSessionKeys,
   encryptControlMsg, decryptControlMsg, encryptChunkFrame, decryptChunkFrame,
   sanitizeFilename, isDeviceRevoked, getDeviceRecord, upsertDeviceTrust,
-} from './security.js?v=3.4';
+} from './security.js?v=3.6-lan';
 
 const FAST_CHANNEL_ID = 77;
 const FAST_CHANNEL_LABEL = 'dd-v3-e2e-pipe';

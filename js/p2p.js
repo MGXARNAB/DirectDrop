@@ -1,13 +1,13 @@
 /**
  * DirectDrop v3 — Authenticated Peer Discovery, Pairing Lifecycle & Opaque Signaling
- * - Supports both global WebRTC (Trystero v0.27 DTLS) and local Desktop LAN (TLS 1.3 + E2E)
+ * - Supports both global Local LAN and local Desktop LAN (TLS 1.3 + E2E)
  * - Persistent host-reload restoration (sessionStorage + localStorage) without duplicate peers
  * - Multi-layer No-Self-Join enforcement (same tab, cross-tab BroadcastChannel, LAN server, and crypto handshake)
  * - Pairing codes: 5-minute hard expiry, single-use consumption, 5-attempt lockout, 30s rotating QR nonces
  * - Idle peer timeout (5 minutes) & zero secrets/codes/filenames in console logs
  */
 
-import { randomBytes, toB64Url } from './security.js?v=3.4';
+import { randomBytes, toB64Url } from './security.js?v=3.6-lan';
 
 const NORM_PATH = (location.pathname || '/').replace(/\/index\.html$/i, '').replace(/\/+$/, '') || '/';
 const APP_NAMESPACE = `directdrop-v3:${(location.hostname || 'local').toLowerCase()}${NORM_PATH}`;
@@ -21,85 +21,6 @@ const MAX_PEERS = 4;
 const HOST_REGISTRY_KEY = 'dd-v3-host-rooms';
 const TAB_HOST_KEY = 'dd-v3-tab-host';
 
-const CUSTOM_TURN_URL_KEY = 'dd-v3-turn-url';
-const OPENRELAY_HOST = 'staticauth.openrelay.metered.ca';
-const OPENRELAY_SECRET = 'openrelayprojectsecret';
-
-const STUN_SERVERS = [
-  { urls: 'stun:stun.l.google.com:19302' },
-  { urls: 'stun:stun1.l.google.com:19302' },
-  { urls: 'stun:stun.cloudflare.com:3478' },
-  { urls: 'stun:stun.relay.metered.ca:80' },
-];
-
-let _cachedTurn = null;
-let _cachedTurnExp = 0;
-
-async function buildDefaultTurnServers() {
-  if (!window.crypto || !window.crypto.subtle) return [];
-  const enc = new TextEncoder();
-  const expiry = Math.floor(Date.now() / 1000) + 43200; // 12h time-limited COTURN credential
-  const username = `${expiry}:directdrop`;
-  try {
-    const key = await crypto.subtle.importKey(
-      'raw',
-      enc.encode(OPENRELAY_SECRET),
-      { name: 'HMAC', hash: 'SHA-1' },
-      false,
-      ['sign']
-    );
-    const sig = new Uint8Array(await crypto.subtle.sign('HMAC', key, enc.encode(username)));
-    let bin = '';
-    for (let i = 0; i < sig.length; i++) bin += String.fromCharCode(sig[i]);
-    const credential = btoa(bin);
-    return [
-      {
-        urls: [
-          `turn:${OPENRELAY_HOST}:80`,
-          `turn:${OPENRELAY_HOST}:80?transport=tcp`,
-          `turn:${OPENRELAY_HOST}:443`,
-          `turn:${OPENRELAY_HOST}:443?transport=tcp`,
-          `turns:${OPENRELAY_HOST}:443?transport=tcp`,
-        ],
-        username,
-        credential,
-      },
-    ];
-  } catch {
-    return [];
-  }
-}
-
-async function resolveTurnServers() {
-  const now = Date.now();
-  if (_cachedTurn && now < _cachedTurnExp) return _cachedTurn;
-
-  let servers = [];
-  // Optional user-configured custom TURN API endpoint (e.g. Metered / Cloudflare Worker)
-  let customUrl = '';
-  try { customUrl = (localStorage.getItem(CUSTOM_TURN_URL_KEY) || '').trim(); } catch {}
-  if (/^https:\/\//i.test(customUrl)) {
-    const ctrl = new AbortController();
-    const t = setTimeout(() => ctrl.abort(), 3500);
-    try {
-      const res = await fetch(customUrl, { cache: 'no-store', signal: ctrl.signal });
-      if (res.ok) {
-        const data = await res.json();
-        const list = Array.isArray(data) ? data : (Array.isArray(data?.iceServers) ? data.iceServers : []);
-        const valid = list.filter((s) => s && s.urls && (String(s.urls).includes('turn:') || String(s.urls).includes('turns:')));
-        if (valid.length) servers = valid;
-      }
-    } catch {}
-    finally { clearTimeout(t); }
-  }
-
-  if (!servers.length) {
-    servers = await buildDefaultTurnServers();
-  }
-  _cachedTurn = servers;
-  _cachedTurnExp = now + 30 * 60 * 1000;
-  return servers;
-}
 
 function isPrivateIp(ip = '') {
   return (
@@ -187,8 +108,7 @@ export class PeerSession {
     this.selfId = `${toB64Url(randomBytes(9))}`;
     this.peers = new Map();    // peerId -> { id, name, connection, route, lastActivity, verified, deviceId, fingerprint, safetyNumber }
 
-    this._trysteroMod = null;
-    this.paused = false;
+        this.paused = false;
     this.waitDeadline = 0;
     this._routeTimer = null;
     this._qrTimer = null;
@@ -241,7 +161,7 @@ export class PeerSession {
         title: this.env.lanEncrypted ? 'Local Network (TLS 1.3)' : 'Local Network · Direct Speed',
       };
     }
-    return { encrypted: true, icon: 'verified_user', title: 'Encryption Enabled' };
+    return { encrypted: false, icon: 'wifi', title: 'Local Wi-Fi Mode' };
   }
 
   // Check if THIS browser profile/device is currently hosting `code`
@@ -297,10 +217,7 @@ export class PeerSession {
       this._startHostTimers();
       this._startWaitPauseTimer();
 
-      if (this.mode === 'lan-desktop') {
-        return this._connectLan(code, password, seq);
-      }
-      return this._connectWebRTC(code, password, seq);
+      return this._connectLan(code, password, seq);
     });
     this._opChain = task.catch(() => {});
     return task;
@@ -328,10 +245,7 @@ export class PeerSession {
       this._startIdleTimer();
       this._startWaitPauseTimer();
 
-      if (this.mode === 'lan-desktop') {
-        return this._connectLan(code, password, seq);
-      }
-      return this._connectWebRTC(code, password, seq);
+      return this._connectLan(code, password, seq);
     });
     this._opChain = task.catch(() => {});
     return task;
@@ -558,10 +472,7 @@ export class PeerSession {
       this._startWaitPauseTimer();
       this.cb.onPauseChange?.(false, '');
 
-      if (this.mode === 'lan-desktop') {
-        return this._connectLan(this.code, this.passphrase, seq);
-      }
-      return this._connectWebRTC(this.code, this.passphrase, seq);
+      return this._connectLan(this.code, this.passphrase, seq);
     });
     this._opChain = task.catch(() => {});
     return task;
@@ -588,32 +499,30 @@ export class PeerSession {
       });
       return;
     }
-    if (this.sigAction) {
-      await this.sigAction.send(payload, { target: peerId });
-    }
+    
   }
 
   async _connectWebRTC(code, password, seq) {
-    const [trysteroMod, turnServers] = await Promise.all([
-      this._trysteroMod ? Promise.resolve(this._trysteroMod) : import('https://esm.run/trystero@0.27'),
+    const [lan turnServers] = await Promise.all([
+      this._lan ? Promise.resolve(this._lan : import('https://esm.run/lan'),
       resolveTurnServers(),
     ]);
-    this._trysteroMod = trysteroMod;
+    this._lan = lan
     if (seq !== this._joinSeq) return null;
 
     const config = {
       appId: APP_NAMESPACE,
       identity: 'none',
       rtcConfig: {
-        iceServers: STUN_SERVERS,
+        iceServers: mergedIceServers,
+        iceTransportPolicy: 'all',
         iceCandidatePoolSize: 4,
       },
-      ...(turnServers.length ? { turnConfig: turnServers } : {}),
       maxReceiveBytes: 2 * 1024 ** 3,
     };
     if (password) config.password = password;
 
-    this.room = this._trysteroMod.joinRoom(config, code);
+    this.room = this._lan code);
     this.sigAction = this.room.makeAction('dd-v3-sig');
     this.sigAction.onMessage((payload, { peerId }) => {
       this.touchPeer(peerId);

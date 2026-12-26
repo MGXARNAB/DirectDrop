@@ -1,14 +1,14 @@
-import { detectEnvironment, getWindowSizeClass } from './env.js?v=3.4';
+import { detectEnvironment, getWindowSizeClass } from './env.js?v=3.6-lan';
 import {
   getDeviceIdentity, listTrustedDevices, upsertDeviceTrust, removeDeviceRecord,
-} from './security.js?v=3.4';
-import { PeerSession, getTabHostState } from './p2p.js?v=3.4';
-import { TransferEngine, formatBytes, formatSpeed, formatEta } from './transfer.js?v=3.4';
-import { SPRINGS, springReveal } from './motion.js?v=3.4';
+} from './security.js?v=3.6-lan';
+import { PeerSession, getTabHostState } from './p2p.js?v=3.6-lan';
+import { TransferEngine, formatBytes, formatSpeed, formatEta } from './transfer.js?v=3.6-lan';
+import { SPRINGS, springReveal } from './motion.js?v=3.6-lan';
 
 let _qrModPromise = null;
 function loadQrMod() {
-  if (!_qrModPromise) _qrModPromise = import('./qr.js?v=3.4');
+  if (!_qrModPromise) _qrModPromise = import('./qr.js?v=3.6-lan');
   return _qrModPromise;
 }
 
@@ -56,6 +56,10 @@ const els = {
   selfKeyAlgText: $('selfKeyAlgText'),
   trustedList: $('trustedList'),
   trustedEmpty: $('trustedEmpty'),
+  relayConfigInput: $('relayConfigInput'),
+  saveRelayBtn: $('saveRelayBtn'),
+  resetRelayBtn: $('resetRelayBtn'),
+  relayStatusHint: $('relayStatusHint'),
 
   themeBackdrop: $('themeBackdrop'),
   themeDialog: $('themeDialog'),
@@ -419,7 +423,7 @@ function updatePeerUI() {
     els.safetyCard.classList.add('hidden');
     activeVerifiedPeer = null;
     if (env?.transportMode === 'lan-desktop') setRouteChips('md-chip--lan', 'wifi', env.lanEncrypted ? 'Local TLS 1.3' : 'Local Wi-Fi');
-    else setRouteChips('', 'public', 'E2E Ready');
+    else setRouteChips('md-chip--lan', 'wifi', 'Local Wi-Fi');
     return;
   }
 
@@ -438,7 +442,7 @@ function updatePeerUI() {
       : `${verified.length} verified device${verified.length > 1 ? 's' : ''}`;
     const routeLabel = isLan
       ? (env.lanEncrypted ? 'Local TLS 1.3' : 'Local Wi-Fi · Direct Speed')
-      : (route === 'lan' ? 'Local Network + E2E' : route === 'relay' ? 'Encrypted Relay · E2E' : 'Direct P2P · E2E');
+      : (route === 'lan' ? 'Local Network + E2E' : route === 'relay' ? 'Local Wi-Fi · Direct Speed' : 'Local Wi-Fi · Direct Speed');
     els.peerStatusMeta.textContent = `${names} · ${routeLabel}`;
 
     if (p.safetyNumber) {
@@ -475,7 +479,7 @@ function updatePeerUI() {
     els.peerStatusTitle.textContent = rawPeers.length > 0 ? 'Authenticating peer...' : (session?.role === 'host' ? 'Waiting for peer' : 'Connecting to host...');
     els.peerStatusMeta.textContent = session?.role === 'host'
       ? 'Scan the rotating QR or enter the 6-digit code on another device'
-      : (env?.transportMode === 'lan-desktop' ? 'Connecting over local Wi-Fi...' : 'Performing ephemeral X25519 + Ed25519 handshake...');
+      : (env?.transportMode === 'lan-desktop' ? 'Connecting over local Wi-Fi...' : 'Connecting over local Wi-Fi...');
     setRouteChips('', 'sync', `Room ${formatCodeDisplay(activeCode)}`);
   }
 }
@@ -506,18 +510,18 @@ function showConnectionError(err) {
     els.peerStatusTitle.textContent = 'Security verification failed';
     els.peerStatusMeta.textContent = err.message || 'Peer could not be verified.';
   } else if (code === 'relay-failed') {
-    els.peerStatusTitle.textContent = 'Signaling relays unreachable';
-    els.peerStatusMeta.textContent = 'Check your internet connection or use Desktop LAN mode.';
+    els.peerStatusTitle.textContent = 'LAN server unreachable';
+    els.peerStatusMeta.textContent = 'Run python3 desktop/directdrop_lan.py and ensure both devices are on the same Wi-Fi.';
   } else {
     const rawMsg = String(err?.message || '');
     const isIceFail = /after exchanging SDP|TURN|ice/i.test(rawMsg);
     els.peerStatusTitle.textContent = 'Connection failed';
     if (env?.isInAppBrowser) {
-      els.peerStatusMeta.textContent = 'In-app browsers (like Instagram) block P2P. Tap ⋮ → Open in Chrome/Safari and try again.';
+      els.peerStatusMeta.textContent = 'Open this local Wi-Fi link in Chrome, Firefox, or Safari.';
     } else if (isIceFail) {
       els.peerStatusMeta.textContent = 'Network firewall blocked peer link. Tap Resume or retry in Chrome/Firefox.';
     } else {
-      els.peerStatusMeta.textContent = rawMsg || 'Strict firewall or NAT blocked direct P2P.';
+      els.peerStatusMeta.textContent = rawMsg || 'Check that both devices are on the same Wi-Fi / hotspot and port 8765 is open.';
     }
   }
   setRouteChips('md-chip--error', 'warning', 'Connection issue');
@@ -623,6 +627,7 @@ async function leaveRoom(notify = true) {
   updatePeerUI();
   if (notify) showSnackbar('Left room');
 }
+
 
 async function refreshTrustedDialog() {
   if (identity) {
@@ -913,7 +918,7 @@ async function toggleQrScanner() {
   if (html5Qr) { await stopQrScanner(); return; }
   hideJoinError();
   if (env.isInAppBrowser) {
-    showSnackbar('Tip: Tap ⋮ → Open in Chrome/Safari for reliable P2P & downloads');
+    showSnackbar('Tip: Open in Chrome/Safari for best local Wi-Fi transfers');
   }
   if (!env.supportsCameraQr) {
     showJoinError('In-browser camera scanning requires HTTPS. Scan with your phone camera app or enable TLS.');
