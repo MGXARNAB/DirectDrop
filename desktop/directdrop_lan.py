@@ -99,15 +99,30 @@ def sanitize_text(val: str, max_len: int = 48, fallback: str = "Device") -> str:
 
 
 def detect_lan_ip() -> str:
-    for target in (("10.255.255.255", 1), ("192.168.1.1", 80), ("8.8.8.8", 80)):
+    for target in (("1.1.1.1", 80), ("8.8.8.8", 80), ("192.168.1.1", 80), ("192.168.43.1", 80), ("10.255.255.255", 1)):
         try:
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
                 s.connect(target)
                 ip = s.getsockname()[0]
-                if ip and not ip.startswith("127."):
+                if ip and not ip.startswith("127.") and not ip.startswith("169.254."):
                     return ip
         except OSError:
             continue
+    try:
+        for res in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ip = res[4][0]
+            if ip and not ip.startswith("127.") and not ip.startswith("169.254."):
+                return ip
+    except OSError:
+        pass
+    if platform.system() == "Linux" and shutil.which("hostname"):
+        try:
+            out = subprocess.check_output(["hostname", "-I"], timeout=1.5, text=True)
+            for token in out.split():
+                if "." in token and not token.startswith("127.") and not token.startswith("169.254."):
+                    return token
+        except Exception:
+            pass
     return "127.0.0.1"
 
 
