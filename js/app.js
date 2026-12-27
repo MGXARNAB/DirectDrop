@@ -1,14 +1,14 @@
-import { detectEnvironment, getWindowSizeClass, setSavedDeviceAlias } from './env.js?v=4.2';
+import { detectEnvironment, getWindowSizeClass, setSavedDeviceAlias } from './env.js?v=4.4';
 import {
   getDeviceIdentity, listTrustedDevices, upsertDeviceTrust, removeDeviceRecord,
-} from './security.js?v=4.2';
-import { PeerSession, WifiDiscovery, getTabHostState } from './p2p.js?v=4.2';
-import { TransferEngine, formatBytes, formatSpeed, formatEta } from './transfer.js?v=4.2';
-import { SPRINGS, springReveal } from './motion.js?v=4.2';
+} from './security.js?v=4.4';
+import { PeerSession, WifiDiscovery, getTabHostState } from './p2p.js?v=4.4';
+import { TransferEngine, formatBytes, formatSpeed, formatEta } from './transfer.js?v=4.4';
+import { SPRINGS, springReveal } from './motion.js?v=4.4';
 
 let _qrModPromise = null;
 function loadQrMod() {
-  if (!_qrModPromise) _qrModPromise = import('./qr.js?v=4.2');
+  if (!_qrModPromise) _qrModPromise = import('./qr.js?v=4.4');
   return _qrModPromise;
 }
 
@@ -84,7 +84,8 @@ const els = {
   inviteMeta: $('inviteMeta'),
   acceptInviteBtn: $('acceptInviteBtn'),
   declineInviteBtn: $('declineInviteBtn'),
-  liveDiscoveryStatus: $('liveDiscoveryStatus'),
+  liveEmptySpinner: $('liveEmptySpinner'),
+  liveEmptyText: $('liveEmptyText'),
   liveDevicesEmpty: $('liveDevicesEmpty'),
   liveDevicesList: $('liveDevicesList'),
   createRoomBtn: $('createRoomBtn'),
@@ -290,6 +291,11 @@ function toggleSplitMenu(force) {
 }
 
 function setRouteChips(cls, icon, text) {
+  if (!text) {
+    els.routeChipTop.classList.add('hidden');
+    els.routeChipMobile.classList.add('hidden');
+    return;
+  }
   els.routeChipTop.className = `md-chip top-bar__chip ${cls}`.trim();
   setIcon(els.routeChipTopIcon, icon);
   els.routeChipTopText.textContent = text;
@@ -417,7 +423,6 @@ function updatePeerUI() {
   const verified = session ? session.getVerifiedPeers() : [];
   const rawPeers = session ? session.getPeerList() : [];
   const connected = verified.length > 0;
-  const route = session ? session.getBestRoute() : 'direct';
   const isLan = env?.transportMode === 'lan-desktop';
 
   els.dropZone.classList.toggle('is-disabled', !connected);
@@ -433,8 +438,7 @@ function updatePeerUI() {
   if (!activeCode) {
     activeVerifiedPeer = null;
     els.safetyCard?.classList.add('hidden');
-    if (isLan) setRouteChips('md-chip--lan', env.lanEncrypted ? 'lock' : 'wifi', env.lanEncrypted ? 'Local TLS 1.3' : 'Local Wi-Fi');
-    else setRouteChips('md-chip--lan', 'wifi', 'Same-Wi-Fi E2E');
+    setRouteChips('', '', '');
     return;
   }
 
@@ -447,13 +451,8 @@ function updatePeerUI() {
     setIcon(els.peerStatusIcon, isLan ? (env?.lanEncrypted ? 'lock' : 'wifi') : 'verified_user');
 
     const names = verified.map((x) => x.name).join(', ');
-    els.peerStatusTitle.textContent = isLan
-      ? `${verified.length} local device${verified.length > 1 ? 's' : ''} connected`
-      : `${verified.length} verified device${verified.length > 1 ? 's' : ''}`;
-    const routeLabel = isLan
-      ? (env?.lanEncrypted ? 'Local TLS 1.3' : 'Local Wi-Fi · Direct Speed')
-      : (route === 'lan' ? 'Local Wi-Fi + E2E' : 'Direct P2P + E2E');
-    els.peerStatusMeta.textContent = `${names} · ${routeLabel}`;
+    els.peerStatusTitle.textContent = `${verified.length} device${verified.length > 1 ? 's' : ''} connected`;
+    els.peerStatusMeta.textContent = names;
 
     if (p.safetyNumber && els.safetyCard) {
       els.safetyCard.classList.remove('hidden');
@@ -466,9 +465,9 @@ function updatePeerUI() {
     }
 
     setRouteChips(
-      route === 'lan' || isLan ? 'md-chip--lan' : 'md-chip--connected',
-      isLan ? (env?.lanEncrypted ? 'lock' : 'wifi') : 'lock',
-      isLan ? (env?.lanEncrypted ? 'Local TLS 1.3' : 'Local Wi-Fi') : 'Wi-Fi E2E'
+      'md-chip--connected',
+      isLan ? (env?.lanEncrypted ? 'lock' : 'verified') : 'lock',
+      'Connected'
     );
   } else if (session?.paused) {
     activeVerifiedPeer = null;
@@ -489,7 +488,7 @@ function updatePeerUI() {
     els.peerStatusTitle.textContent = rawPeers.length > 0 ? 'Connecting to device...' : (session?.role === 'host' ? 'Waiting for peer' : 'Connecting to host...');
     els.peerStatusMeta.textContent = session?.role === 'host'
       ? 'Scan the rotating QR or enter the 6-digit code on another device'
-      : (isLan ? 'Connecting over local Wi-Fi...' : 'Establishing direct local Wi-Fi E2E connection...');
+      : 'Connecting...';
     setRouteChips('', 'sync', `Room ${formatCodeDisplay(activeCode)}`);
   }
 }
@@ -1007,7 +1006,7 @@ function renderLiveDevices(devices) {
     const meta = document.createElement('div');
     meta.className = 'nearby-row__meta';
     const subParts = [dev.os, dev.browser].filter(Boolean);
-    meta.textContent = subParts.length ? `${subParts.join(' · ')} · Same Wi-Fi` : 'Same Wi-Fi';
+    meta.textContent = subParts.length ? subParts.join(' · ') : 'Nearby device';
     txt.append(nm, meta);
     info.append(txt);
 
@@ -1040,7 +1039,7 @@ function showIncomingInvite(inv) {
   if (!inv || !inv.roomCode || activeCode) return;
   pendingInvite = inv;
   els.inviteTitle.textContent = `${inv.fromName || 'Nearby Device'} wants to connect`;
-  els.inviteMeta.textContent = `Room ${formatCodeDisplay(inv.roomCode)} · Local Wi-Fi`;
+  els.inviteMeta.textContent = `Room ${formatCodeDisplay(inv.roomCode)}`;
   els.inviteCard.classList.remove('hidden');
   setView('share');
   showSnackbar(`${inv.fromName || 'A nearby device'} wants to share files`);
@@ -1083,7 +1082,7 @@ async function pollOpenLanRooms() {
         nm.textContent = r.hostName;
         const meta = document.createElement('div');
         meta.className = 'nearby-row__meta';
-        meta.textContent = r.locked ? `Room ${formatCodeDisplay(r.code)} · Passphrase required` : `Room ${formatCodeDisplay(r.code)} · Instant Wi-Fi`;
+        meta.textContent = r.locked ? `Room ${formatCodeDisplay(r.code)} · Passphrase` : `Room ${formatCodeDisplay(r.code)}`;
         txt.append(nm, meta);
         info.append(ic, txt);
 
@@ -1217,7 +1216,7 @@ async function init() {
       qrVisible = false;
       els.toggleQrBtn.setAttribute('aria-pressed', 'false');
       updatePeerUI();
-      showSnackbar(isLanMode ? 'Connected! Ready to send' : 'Connected & E2E encrypted');
+      showSnackbar('Connected');
       if (pendingIdleFiles.length > 0) {
         const queued = pendingIdleFiles.splice(0);
         engine.sendFiles(queued);
@@ -1247,14 +1246,20 @@ async function init() {
       onDevicesChange: (list) => renderLiveDevices(list),
       onInvite: (inv) => showIncomingInvite(inv),
       onStatusChange: (st) => {
-        if (!els.liveDiscoveryStatus) return;
-        els.liveDiscoveryStatus.textContent = st === 'ready' ? 'Live · Wi-Fi' : st === 'scanning' ? 'Scanning...' : 'Code / QR Mode';
+        if (st === 'unavailable') {
+          els.liveEmptySpinner?.classList.add('hidden');
+          if (els.liveEmptyText) els.liveEmptyText.textContent = 'Auto-discovery unavailable. Use Create Room or a 6-digit code.';
+        } else {
+          els.liveEmptySpinner?.classList.remove('hidden');
+          if (els.liveEmptyText) els.liveEmptyText.textContent = 'Open DirectDrop on another device on the same network.';
+        }
       },
     });
     discovery.start().catch(() => {});
     window.addEventListener('beforeunload', () => discovery?.stop());
   } catch {
-    if (els.liveDiscoveryStatus) els.liveDiscoveryStatus.textContent = 'Code / QR Mode';
+    els.liveEmptySpinner?.classList.add('hidden');
+    if (els.liveEmptyText) els.liveEmptyText.textContent = 'Auto-discovery unavailable. Use Create Room or a 6-digit code.';
   }
 
   els.editAliasBtn?.addEventListener('click', () => {
@@ -1318,8 +1323,8 @@ async function init() {
   els.securityStrip.classList.remove('security-strip--warn');
 
   const modeText = isLanMode
-    ? (env.lanEncrypted ? 'Local LAN (TLS 1.3)' : 'Local LAN (Direct HTTP)')
-    : 'Same-Wi-Fi WebRTC (E2EE)';
+    ? (env.lanEncrypted ? 'Local Server (TLS 1.3)' : 'Local Server (HTTP)')
+    : 'Browser Direct (WebRTC)';
   els.drawerEnvTitle.textContent = env.deviceName;
   els.drawerEnvMeta.textContent = env.lanServer ? `LAN ${env.lanServer.lanIp}:${env.lanServer.port}` : `${env.os} · ${modeText}`;
 

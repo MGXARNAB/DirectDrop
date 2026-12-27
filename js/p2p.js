@@ -1,4 +1,4 @@
-import { randomBytes, toB64Url, sha256Bytes, toHex } from './security.js?v=4.2';
+import { randomBytes, toB64Url, sha256Bytes, toHex } from './security.js?v=4.4';
 
 const NORM_PATH = (location.pathname || '/').replace(/\/index\.html$/i, '').replace(/\/+$/, '') || '/';
 const APP_NAMESPACE = `directdrop-v4:${(location.hostname || 'local').toLowerCase()}${NORM_PATH}`;
