@@ -2,7 +2,7 @@
 """
 DirectDrop v3 Desktop & Local-Network Engine (Zero External Dependencies)
 Security Architecture:
-- TLS 1.3 enabled by default when OpenSSL is available (private key chmod 0600, cleaned on exit)
+- Fast direct HTTP streaming by default (optional --tls enables local TLS 1.3 when OpenSSL is available)
 - Zero-knowledge opaque relay: server NEVER sees filenames or plaintext bytes (/api/lan/stream carries only E2E AES-256-GCM frames)
 - Enforces No-Self-Join (rejects joiner matching room host deviceId with HTTP 403) and Host Reload Restore
 - Single-use pairing codes, 5-minute expiry, 5-attempt lockout, 30-second rotating QR nonces
@@ -38,7 +38,6 @@ RATE_MAX_JOIN = 15
 ALLOWED_STATIC = {
     "/": ROOT_DIR / "index.html",
     "/index.html": ROOT_DIR / "index.html",
-    "/LICENSE": ROOT_DIR / "LICENSE",
     "/css/app.css": ROOT_DIR / "css" / "app.css",
     "/js/boot.js": ROOT_DIR / "js" / "boot.js",
     "/js/app.js": ROOT_DIR / "js" / "app.js",
@@ -99,7 +98,16 @@ def sanitize_text(val: str, max_len: int = 48, fallback: str = "Device") -> str:
 
 
 def detect_lan_ip() -> str:
-    for target in (("1.1.1.1", 80), ("8.8.8.8", 80), ("192.168.1.1", 80), ("192.168.43.1", 80), ("10.255.255.255", 1)):
+    targets = (
+        ("1.1.1.1", 80),
+        ("8.8.8.8", 80),
+        ("192.168.1.1", 80),
+        ("192.168.0.1", 80),
+        ("192.168.43.1", 80),
+        ("192.168.137.1", 80),
+        ("10.255.255.255", 1),
+    )
+    for target in targets:
         try:
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
                 s.connect(target)
@@ -167,10 +175,16 @@ class SlidingRateLimiter:
     def __init__(self) -> None:
         self.lock = threading.Lock()
         self.buckets: dict[str, collections.deque] = {}
+        self._last_prune = time.monotonic()
 
     def allow(self, key: str, limit: int, window_sec: float = RATE_WINDOW_SEC) -> bool:
         now = time.monotonic()
         with self.lock:
+            if now - self._last_prune > 60.0:
+                self._last_prune = now
+                stale = [k for k, d in self.buckets.items() if not d or now - d[-1] > window_sec * 2]
+                for k in stale:
+                    self.buckets.pop(k, None)
             dq = self.buckets.get(key)
             if dq is None:
                 dq = collections.deque()
@@ -284,7 +298,7 @@ class LanRoomHub:
             }
             self.tokens[token] = (room_code, safe_peer)
             self._broadcast_peers_locked(room_code)
-            return {"ok": True, "token": token, "expiresAt": int(room["expires_at"])}, None
+            return {"ok": True, "token": token, "expiresAt": int(room["expires_at"]), "hasPassphrase": bool(room["pass_hash"])}, None
 
     def update_qr_nonce(self, room_code: str, peer_id: str, qr_nonce: str) -> bool:
         if not qr_nonce or len(qr_nonce) > 64:
@@ -409,14 +423,17 @@ class LanRoomHub:
             except queue.Full:
                 return False
 
-    def create_opaque_stream(self, room_code: str, transfer_id: str, sender_id: str, cipher_size: int, filename: str = "file") -> dict | None:
+    def create_opaque_stream(self, room_code: str, transfer_id: str, sender_id: str, cipher_size: int, filename: str = "file", target_peer_id: str = "") -> dict | None:
         with self.lock:
             if len(self.streams) >= MAX_CONCURRENT_STREAMS:
                 return None
             room = self.rooms.get(room_code)
             if not room:
                 return None
-            receivers = [pid for pid in room["peers"] if pid != sender_id]
+            if target_peer_id:
+                receivers = [target_peer_id] if (target_peer_id in room["peers"] and target_peer_id != sender_id) else []
+            else:
+                receivers = [pid for pid in room["peers"] if pid != sender_id]
             if not receivers:
                 return None
             slots = {}
@@ -535,8 +552,13 @@ def start_background_tasks(hub: LanRoomHub, ip: str, port: int, device_name: str
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
                 s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
                 while not stop_ev.is_set():
-                    try: s.sendto(beacon, ("255.255.255.255", UDP_PORT))
-                    except OSError: pass
+                    targets = ["255.255.255.255"]
+                    parts = ip.split(".")
+                    if len(parts) == 4 and parts[0] != "127":
+                        targets.append(f"{parts[0]}.{parts[1]}.{parts[2]}.255")
+                    for bcast_ip in targets:
+                        try: s.sendto(beacon, (bcast_ip, UDP_PORT))
+                        except OSError: pass
                     stop_ev.wait(2.5)
         except OSError: pass
     def listener():
@@ -661,10 +683,10 @@ def make_handler(hub: LanRoomHub, limiter: SlidingRateLimiter, server_info: dict
             if is_html:
                 self.send_header(
                     "Content-Security-Policy",
-                    "default-src 'self'; script-src 'self' https://esm.run https://unpkg.com; "
+                    "default-src 'self'; script-src 'self'; "
                     "style-src 'self'; font-src 'self'; "
                     "img-src 'self' https://github.com https://avatars.githubusercontent.com data: blob:; "
-                    "connect-src 'self' wss: https:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
+                    "connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
                 )
 
         def _send_json(self, payload: object, status: int = 200, close: bool = False):
@@ -729,8 +751,11 @@ def make_handler(hub: LanRoomHub, limiter: SlidingRateLimiter, server_info: dict
                     try: self.rfile.read(raw_len)
                     except OSError: pass
                 return None
-            try: return json.loads(self.rfile.read(raw_len).decode("utf-8"))
-            except Exception: return None
+            try:
+                parsed = json.loads(self.rfile.read(raw_len).decode("utf-8"))
+                return parsed if isinstance(parsed, dict) else None
+            except Exception:
+                return None
 
         def do_HEAD(self):
             if not limiter.allow(f"g:{self._client_ip()}", RATE_MAX_GENERAL):
@@ -780,7 +805,9 @@ def make_handler(hub: LanRoomHub, limiter: SlidingRateLimiter, server_info: dict
                 self.send_response(200)
                 self._security_headers()
                 self.send_header("Content-Type", "application/octet-stream")
-                self.send_header("Content-Disposition", f'attachment; filename="{st["name"]}"')
+                ascii_name = st["name"].encode("ascii", "ignore").decode("ascii").replace('"', "_") or "file"
+                utf8_name = urllib.parse.quote(st["name"], safe="")
+                self.send_header("Content-Disposition", f'attachment; filename="{ascii_name}"; filename*=UTF-8\'\'{utf8_name}')
                 self.send_header("Content-Length", str(st["size"]))
                 self.send_header("Cache-Control", "no-store")
                 self.send_header("Connection", "close")
@@ -836,14 +863,24 @@ def make_handler(hub: LanRoomHub, limiter: SlidingRateLimiter, server_info: dict
             if parsed.path == "/api/lan/qr-nonce":
                 room = (qs.get("room") or [""])[0]
                 peer_id = hub.validate_token(self.headers.get("X-Room-Token", ""), room)
-                body = self._read_json_body()
-                if not peer_id or not body or not hub.update_qr_nonce(room, peer_id, str(body.get("qrNonce", ""))):
+                if not peer_id:
                     self._send_json({"error": "Unauthorized"}, status=401, close=True); return
+                body = self._read_json_body()
+                if body is None:
+                    self._send_json({"code": "bad-request", "error": "Invalid JSON object"}, status=400, close=True); return
+                if not hub.update_qr_nonce(room, peer_id, str(body.get("qrNonce", ""))):
+                    self._send_json({"error": "Invalid QR nonce"}, status=400, close=True); return
                 self._send_json({"ok": True}); return
             if parsed.path == "/api/lan/rotate-code":
                 room = (qs.get("room") or [""])[0]
                 peer_id = hub.validate_token(self.headers.get("X-Room-Token", ""), room)
-                body = self._read_json_body() or {}
+                raw_cl = self.headers.get("Content-Length", "0")
+                if raw_cl and raw_cl != "0":
+                    body = self._read_json_body()
+                    if body is None:
+                        self._send_json({"code": "bad-request", "error": "Invalid JSON object"}, status=400, close=True); return
+                else:
+                    body = {}
                 exp = hub.rotate_pairing(room, peer_id, str(body.get("qrNonce", ""))) if peer_id else None
                 if exp is None:
                     self._send_json({"error": "Unauthorized"}, status=401, close=True); return
@@ -881,7 +918,8 @@ def make_handler(hub: LanRoomHub, limiter: SlidingRateLimiter, server_info: dict
                 if content_length < 0 or content_length > MAX_FILE_BYTES + (16 * 1024 * 1024):
                     self._send_json({"code": "oversized", "error": "Payload exceeds maximum allowed size"}, status=413, close=True); return
                 fname = sanitize_filename((qs.get("name") or ["file"])[0])
-                st = hub.create_opaque_stream(room, tid, peer_id, content_length, fname)
+                target_pid = re.sub(r"[^a-zA-Z0-9_-]", "", (qs.get("to") or [""])[0])[:32]
+                st = hub.create_opaque_stream(room, tid, peer_id, content_length, fname, target_peer_id=target_pid)
                 if not st:
                     self._send_json({"error": "No receivers available or stream limit reached"}, status=409, close=True); return
                 st["any_ready"].wait(timeout=30.0)
