@@ -31,7 +31,7 @@
 <hr />
 
 <blockquote>
-  <strong>Local Version Only:</strong> DirectDrop works on the <strong>same local network</strong> (Wi-Fi or mobile hotspot) using the included Python LAN server (<code>desktop/directdrop_lan.py</code>). The GitHub Pages link above only launches the web UI — you still need the local server running on your network to transfer files.
+  <strong>Local Version Only:</strong> DirectDrop works on the <strong>same local network</strong> (Wi-Fi or mobile hotspot) using either the GitHub Pages web UI (same-Wi-Fi P2P) or the included Python LAN server (<code>desktop/directdrop_lan.py</code>) for direct local HTTP streaming.
 </blockquote>
 
 <h2>Why Local-Only? (No Internet P2P)</h2>
@@ -47,6 +47,7 @@
 <h2>Features</h2>
 
 <ul>
+  <li><strong>Live Device Discovery:</strong> Devices open on the same Wi-Fi appear automatically with customizable names and 1-tap connect invites (LocalSend-style).</li>
   <li><strong>Full LAN Speed:</strong> Direct HTTP streaming over local Wi-Fi or hotspot with no bandwidth caps or file size limits.</li>
   <li><strong>Zero Install:</strong> Single Python 3 standard-library server (<code>desktop/directdrop_lan.py</code>) and plain HTML/CSS/JS frontend.</li>
   <li><strong>Easy Pairing:</strong> 6-digit room code, auto-rotating QR code (every 30s), and 1-tap nearby Wi-Fi room discovery.</li>
@@ -109,6 +110,17 @@
     </tr>
   </tbody>
 </table>
+
+<h2>Changelog</h2>
+
+<h3>v1.4.1</h3>
+
+<ul>
+  <li><strong>Modular CSS Architecture:</strong> Split the monolithic stylesheet into parallel-loaded <code>css/tokens.css</code>, <code>css/components.css</code>, and <code>css/layout.css</code> for cleaner styling and easier maintenance.</li>
+  <li><strong>Live Wi-Fi Device Discovery:</strong> Added LocalSend-style live device presence, instant device renaming, and 1-tap connect invites across both GitHub Pages (same-Wi-Fi P2P) and the Desktop LAN server (SSE presence hub + UDP multicast on <code>224.0.0.167:53317</code>).</li>
+  <li><strong>GitHub Pages Same-Wi-Fi Fix:</strong> Resolved the <code>Server Offline</code> lockout when opening from GitHub Pages so devices on the same Wi-Fi connect directly with zero paid TURN relays.</li>
+  <li><strong>Asset &amp; Cache Updates:</strong> Updated LAN server static route whitelists and bumped asset cache versions.</li>
+</ul>
 
 <h2>License</h2>
 
