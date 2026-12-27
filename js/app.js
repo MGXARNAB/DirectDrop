@@ -1,14 +1,14 @@
-import { detectEnvironment, getWindowSizeClass } from './env.js?v=3.6-lan';
+import { detectEnvironment, getWindowSizeClass } from './env.js?v=3.7';
 import {
   getDeviceIdentity, listTrustedDevices, upsertDeviceTrust, removeDeviceRecord,
-} from './security.js?v=3.6-lan';
-import { PeerSession, getTabHostState } from './p2p.js?v=3.6-lan';
-import { TransferEngine, formatBytes, formatSpeed, formatEta } from './transfer.js?v=3.6-lan';
-import { SPRINGS, springReveal } from './motion.js?v=3.6-lan';
+} from './security.js?v=3.7';
+import { PeerSession, getTabHostState } from './p2p.js?v=3.7';
+import { TransferEngine, formatBytes, formatSpeed, formatEta } from './transfer.js?v=3.7';
+import { SPRINGS, springReveal } from './motion.js?v=3.7';
 
 let _qrModPromise = null;
 function loadQrMod() {
-  if (!_qrModPromise) _qrModPromise = import('./qr.js?v=3.6-lan');
+  if (!_qrModPromise) _qrModPromise = import('./qr.js?v=3.7');
   return _qrModPromise;
 }
 
@@ -56,10 +56,6 @@ const els = {
   selfKeyAlgText: $('selfKeyAlgText'),
   trustedList: $('trustedList'),
   trustedEmpty: $('trustedEmpty'),
-  relayConfigInput: $('relayConfigInput'),
-  saveRelayBtn: $('saveRelayBtn'),
-  resetRelayBtn: $('resetRelayBtn'),
-  relayStatusHint: $('relayStatusHint'),
 
   themeBackdrop: $('themeBackdrop'),
   themeDialog: $('themeDialog'),
@@ -108,11 +104,6 @@ const els = {
   peerStatusMeta: $('peerStatusMeta'),
   resumeConnBtn: $('resumeConnBtn'),
 
-  safetyCard: $('safetyCard'),
-  safetyNumberValue: $('safetyNumberValue'),
-  safetyPeerFp: $('safetyPeerFp'),
-  safetyTrustBtn: $('safetyTrustBtn'),
-  safetyRevokeBtn: $('safetyRevokeBtn'),
 
   qrStage: $('qrStage'),
   qrCanvas: $('qrCanvas'),
@@ -153,7 +144,6 @@ let activeView = 'share', activeCode = null, qrVisible = true;
 let html5Qr = null, qrScannerLoader = null, snackbarTimer = null, countdownTimer = null;
 let lastQrRotateAt = 0;
 let openDialogEl = null, lastDialogTrigger = null;
-let activeVerifiedPeer = null;
 let pendingIdleFiles = [];
 const transfers = new Map();
 
@@ -407,7 +397,6 @@ function updatePeerUI() {
   const verified = session ? session.getVerifiedPeers() : [];
   const rawPeers = session ? session.getPeerList() : [];
   const connected = verified.length > 0;
-  const route = session ? session.getBestRoute() : 'direct';
 
   els.dropZone.classList.toggle('is-disabled', !connected);
   els.sendFilesBtn.disabled = !connected;
@@ -420,49 +409,27 @@ function updatePeerUI() {
   updatePairingCountdownUI();
 
   if (!activeCode) {
-    els.safetyCard.classList.add('hidden');
-    activeVerifiedPeer = null;
-    if (env?.transportMode === 'lan-desktop') setRouteChips('md-chip--lan', 'wifi', env.lanEncrypted ? 'Local TLS 1.3' : 'Local Wi-Fi');
-    else setRouteChips('md-chip--lan', 'wifi', 'Local Wi-Fi');
+    if (env && !env.lanAvailable) {
+      setRouteChips('md-chip--error', 'warning', 'Server Offline');
+    } else {
+      setRouteChips('md-chip--lan', 'wifi', env?.lanEncrypted ? 'Local TLS 1.3' : 'Local Wi-Fi');
+    }
     return;
   }
 
   if (connected) {
-    const p = verified[0];
-    activeVerifiedPeer = p;
     els.peerLoader.classList.add('hidden');
     els.peerStatusIcon.classList.remove('hidden');
-    const isLan = env?.transportMode === 'lan-desktop';
     els.peerBanner.classList.add('peer-status-row--connected');
-    setIcon(els.peerStatusIcon, isLan ? 'wifi' : 'verified_user');
+    setIcon(els.peerStatusIcon, env?.lanEncrypted ? 'lock' : 'wifi');
 
     const names = verified.map((x) => x.name).join(', ');
-    els.peerStatusTitle.textContent = isLan
-      ? `${verified.length} local device${verified.length > 1 ? 's' : ''} connected`
-      : `${verified.length} verified device${verified.length > 1 ? 's' : ''}`;
-    const routeLabel = isLan
-      ? (env.lanEncrypted ? 'Local TLS 1.3' : 'Local Wi-Fi · Direct Speed')
-      : (route === 'lan' ? 'Local Network + E2E' : route === 'relay' ? 'Local Wi-Fi · Direct Speed' : 'Local Wi-Fi · Direct Speed');
+    els.peerStatusTitle.textContent = `${verified.length} local device${verified.length > 1 ? 's' : ''} connected`;
+    const routeLabel = env?.lanEncrypted ? 'Local TLS 1.3' : 'Local Wi-Fi · Direct Speed';
     els.peerStatusMeta.textContent = `${names} · ${routeLabel}`;
 
-    if (p.safetyNumber) {
-      els.safetyCard.classList.remove('hidden');
-      els.safetyNumberValue.textContent = p.safetyNumber;
-      els.safetyPeerFp.textContent = `${p.name} · Key ${p.fingerprint}${p.trusted ? ' · Trusted' : ' · Unverified'}`;
-      els.safetyTrustBtn.textContent = p.trusted ? 'Trusted' : 'Trust Device';
-      els.safetyTrustBtn.disabled = Boolean(p.trusted);
-    } else {
-      els.safetyCard.classList.add('hidden');
-    }
-
-    setRouteChips(
-      route === 'lan' ? 'md-chip--lan' : 'md-chip--connected',
-      isLan ? 'wifi' : 'lock',
-      isLan ? 'Local Wi-Fi' : 'Verified E2E'
-    );
+    setRouteChips('md-chip--lan', env?.lanEncrypted ? 'lock' : 'wifi', env?.lanEncrypted ? 'Local TLS 1.3' : 'Local Wi-Fi');
   } else if (session?.paused) {
-    activeVerifiedPeer = null;
-    els.safetyCard.classList.add('hidden');
     els.peerLoader.classList.add('hidden');
     els.peerStatusIcon.classList.remove('hidden');
     setIcon(els.peerStatusIcon, 'pause_circle');
@@ -472,14 +439,12 @@ function updatePeerUI() {
     els.peerStatusMeta.textContent = 'No device connected for 1 min · tap Resume to listen again';
     setRouteChips('', 'pause_circle', 'Paused');
   } else {
-    activeVerifiedPeer = null;
-    els.safetyCard.classList.add('hidden');
     els.peerLoader.classList.remove('hidden');
     els.peerStatusIcon.classList.add('hidden');
-    els.peerStatusTitle.textContent = rawPeers.length > 0 ? 'Authenticating peer...' : (session?.role === 'host' ? 'Waiting for peer' : 'Connecting to host...');
+    els.peerStatusTitle.textContent = rawPeers.length > 0 ? 'Connecting to device...' : (session?.role === 'host' ? 'Waiting for peer' : 'Connecting to host...');
     els.peerStatusMeta.textContent = session?.role === 'host'
       ? 'Scan the rotating QR or enter the 6-digit code on another device'
-      : (env?.transportMode === 'lan-desktop' ? 'Connecting over local Wi-Fi...' : 'Connecting over local Wi-Fi...');
+      : 'Connecting over local Wi-Fi...';
     setRouteChips('', 'sync', `Room ${formatCodeDisplay(activeCode)}`);
   }
 }
@@ -509,7 +474,7 @@ function showConnectionError(err) {
   } else if (code === 'impersonation-detected' || code === 'tamper-detected' || code === 'device-revoked') {
     els.peerStatusTitle.textContent = 'Security verification failed';
     els.peerStatusMeta.textContent = err.message || 'Peer could not be verified.';
-  } else if (code === 'relay-failed') {
+  } else if (code === 'lan-unreachable' || code === 'relay-failed') {
     els.peerStatusTitle.textContent = 'LAN server unreachable';
     els.peerStatusMeta.textContent = 'Run python3 desktop/directdrop_lan.py and ensure both devices are on the same Wi-Fi.';
   } else {
@@ -616,7 +581,6 @@ async function leaveRoom(notify = true) {
   if (engine) { engine.detachRoom(); engine.revokeAllUrls(); }
   if (session) await session.leave(true);
   activeCode = null;
-  activeVerifiedPeer = null;
   pendingIdleFiles = [];
   if (location.hash) history.replaceState(null, '', location.pathname);
   els.createPassInput.value = '';
@@ -886,80 +850,84 @@ function onTransferEnded(id, reason, isError) {
   updateTransferCountBadge();
 }
 
-function loadHtml5Qrcode() {
-  if (window.Html5Qrcode) return Promise.resolve(window.Html5Qrcode);
-  if (qrScannerLoader) return qrScannerLoader;
-  qrScannerLoader = new Promise((resolve, reject) => {
-    const s = document.createElement('script');
-    s.src = 'https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js';
-    s.async = true;
-    s.crossOrigin = 'anonymous';
-    s.onload = () => resolve(window.Html5Qrcode);
-    s.onerror = () => { qrScannerLoader = null; reject(new Error('offline')); };
-    document.head.appendChild(s);
-  });
-  return qrScannerLoader;
-}
-
 const showJoinError = (text) => { els.joinErrorText.textContent = text; els.joinErrorBox.classList.remove('hidden'); };
 const hideJoinError = () => els.joinErrorBox.classList.add('hidden');
 
 async function stopQrScanner() {
-  if (html5Qr) {
-    try { await html5Qr.stop(); } catch {}
-    try { html5Qr.clear(); } catch {}
-    html5Qr = null;
+  if (qrScanRaf) { cancelAnimationFrame(qrScanRaf); qrScanRaf = 0; }
+  if (qrVideoStream) {
+    qrVideoStream.getTracks().forEach((t) => { try { t.stop(); } catch {} });
+    qrVideoStream = null;
   }
+  els.qrScannerBox.replaceChildren();
   els.qrScannerBox.classList.add('hidden');
   els.scanQrBtn.querySelector('span:last-child').textContent = 'Scan QR Code';
 }
 
 async function toggleQrScanner() {
-  if (html5Qr) { await stopQrScanner(); return; }
+  if (qrVideoStream) { await stopQrScanner(); return; }
   hideJoinError();
-  if (env.isInAppBrowser) {
-    showSnackbar('Tip: Open in Chrome/Safari for best local Wi-Fi transfers');
-  }
   if (!env.supportsCameraQr) {
-    showJoinError('In-browser camera scanning requires HTTPS. Scan with your phone camera app or enable TLS.');
+    showJoinError(
+      window.isSecureContext
+        ? 'In-browser QR scanning is not supported on this browser. Use your phone camera app or enter the 6-digit code.'
+        : 'In-browser camera scanning requires HTTPS (--tls). Scan with your phone camera app or enter the 6-digit code.'
+    );
     return;
   }
-  els.scanQrBtn.querySelector('span:last-child').textContent = 'Loading camera...';
+  els.scanQrBtn.querySelector('span:last-child').textContent = 'Starting camera...';
   try {
-    const Html5Qrcode = await loadHtml5Qrcode();
+    const detector = new window.BarcodeDetector({ formats: ['qr_code'] });
+    qrVideoStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
+    const video = document.createElement('video');
+    video.srcObject = qrVideoStream;
+    video.setAttribute('playsinline', '');
+    video.muted = true;
+    els.qrScannerBox.replaceChildren(video);
     els.qrScannerBox.classList.remove('hidden');
     els.scanQrBtn.querySelector('span:last-child').textContent = 'Stop Camera';
-    html5Qr = new Html5Qrcode('qrScannerBox');
-    await html5Qr.start(
-      { facingMode: 'environment' },
-      { fps: 12, qrbox: { width: 220, height: 220 } },
-      (decoded) => {
-        const hashIdx = decoded.indexOf('#');
-        const parsed = parseRoomHash(hashIdx >= 0 ? decoded.slice(hashIdx) : decoded);
-        if (parsed) {
-          stopQrScanner();
-          if (parsed.locked && !els.joinPassInput.value.trim()) {
-            els.joinCodeInput.value = formatCodeDisplay(parsed.code);
-            els.joinCodeInput.dataset.pendingQrNonce = parsed.qrNonce;
-            els.joinPassField.classList.remove('hidden');
-            els.toggleJoinPassBtn.setAttribute('aria-expanded', 'true');
-            showJoinError('This room is locked. Enter the passphrase to connect.');
-            els.joinPassInput.focus();
-          } else {
-            startJoinRoom(parsed.code, els.joinPassInput.value.trim(), parsed.qrNonce);
+    await video.play();
+
+    let lastScan = 0;
+    const scanLoop = async (ts) => {
+      if (!qrVideoStream) return;
+      if (ts - lastScan >= 120 && video.readyState >= 2) {
+        lastScan = ts;
+        try {
+          const codes = await detector.detect(video);
+          if (codes && codes.length) {
+            const decoded = String(codes[0].rawValue || '');
+            const hashIdx = decoded.indexOf('#');
+            const parsed = parseRoomHash(hashIdx >= 0 ? decoded.slice(hashIdx) : decoded);
+            if (parsed) {
+              await stopQrScanner();
+              if (parsed.locked && !els.joinPassInput.value.trim()) {
+                els.joinCodeInput.value = formatCodeDisplay(parsed.code);
+                els.joinCodeInput.dataset.pendingQrNonce = parsed.qrNonce;
+                els.joinPassField.classList.remove('hidden');
+                els.toggleJoinPassBtn.setAttribute('aria-expanded', 'true');
+                showJoinError('This room is locked. Enter the passphrase to connect.');
+                els.joinPassInput.focus();
+              } else {
+                startJoinRoom(parsed.code, els.joinPassInput.value.trim(), parsed.qrNonce);
+              }
+              return;
+            }
           }
-        }
+        } catch {}
       }
-    );
-  } catch (err) {
+      qrScanRaf = requestAnimationFrame(scanLoop);
+    };
+    qrScanRaf = requestAnimationFrame(scanLoop);
+  } catch {
     await stopQrScanner();
-    showJoinError(err?.message === 'offline' ? 'Camera QR scanner requires internet on first load. Enter the 6-digit code instead.' : 'Camera permission was denied or no camera was detected.');
+    showJoinError('Camera permission was denied or no camera was detected.');
   }
 }
 
 
 async function pollOpenLanRooms() {
-  if (env?.transportMode !== 'lan-desktop' || !identity || document.hidden || activeCode) return;
+  if (!env?.lanAvailable || !identity || document.hidden || activeCode) return;
   try {
     const res = await fetch('/api/lan/rooms', { cache: 'no-store' });
     if (!res.ok) return;
@@ -1020,7 +988,7 @@ async function pollOpenLanRooms() {
 }
 
 async function pollNearbyDesktops() {
-  if (env?.transportMode !== 'lan-desktop' || document.hidden || activeCode) return;
+  if (!env?.lanAvailable || document.hidden || activeCode) return;
   try {
     const res = await fetch('/api/lan/peers', { cache: 'no-store' });
     if (!res.ok) return;
@@ -1083,23 +1051,28 @@ async function init() {
 
   env = await detectEnvironment();
 
-  const isLanMode = env.transportMode === 'lan-desktop';
-  if (!isLanMode && !env.supportsWebCrypto) {
+  if (!env.lanAvailable) {
     els.securityStrip.classList.add('security-strip--warn');
     setIcon(els.securityStripIcon, 'gpp_bad');
-    els.securityStripTitle.textContent = 'HTTPS Required';
+    els.securityStripTitle.textContent = 'Start Local Server (python3 desktop/directdrop_lan.py)';
     els.createRoomBtn.disabled = true;
     els.joinBtn.disabled = true;
+    els.drawerEnvTitle.textContent = env.isDesktop ? `Desktop · ${env.os}` : `${env.os} · ${env.browser}`;
+    els.drawerEnvMeta.textContent = 'LAN Server Offline';
+    els.infoEnvKv.replaceChildren();
+    appendKvRow(els.infoEnvKv, 'Status', 'LAN server not detected');
+    appendKvRow(els.infoEnvKv, 'How to Start', 'python3 desktop/directdrop_lan.py');
+    updatePeerUI();
     return;
   }
 
-  identity = await getDeviceIdentity(!isLanMode);
+  identity = await getDeviceIdentity();
 
   session = new PeerSession(env, identity, {
     onRoomReady: () => engine.attachRoom(),
     onQrRotate: () => { lastQrRotateAt = Date.now(); renderRoomQr(); updatePairingCountdownUI(); },
     onPairingUpdate: () => updatePairingCountdownUI(),
-    onPeerJoin: (peerId, pc) => { engine.registerPeer(peerId, pc); updatePeerUI(); },
+    onPeerJoin: (peerId) => { engine.registerPeer(peerId); updatePeerUI(); },
     onPeerLeave: (peerId, reason) => { engine.unregisterPeer(peerId); updatePeerUI(); showSnackbar(reason || 'Peer disconnected'); },
     onPeersChange: () => updatePeerUI(),
     onPauseChange: (isPaused) => {
@@ -1114,7 +1087,7 @@ async function init() {
       qrVisible = false;
       els.toggleQrBtn.setAttribute('aria-pressed', 'false');
       updatePeerUI();
-      showSnackbar(env.transportMode === 'lan-desktop' ? 'Connected! Ready to send' : 'Connected & encrypted');
+      showSnackbar('Connected! Ready to send');
       if (pendingIdleFiles.length > 0) {
         const queued = pendingIdleFiles.splice(0);
         engine.sendFiles(queued);
@@ -1141,23 +1114,21 @@ async function init() {
 
   const sec = session.getSecuritySummary();
   els.securityStrip.classList.remove('security-strip--warn');
-  setIcon(els.securityStripIcon, sec.icon || 'verified_user');
+  setIcon(els.securityStripIcon, sec.icon || 'wifi');
   els.securityStripTitle.textContent = sec.title;
 
-  const modeText = env.transportMode === 'lan-desktop'
-    ? (env.lanEncrypted ? 'Desktop LAN (TLS 1.3)' : 'Desktop LAN (HTTP)')
-    : 'Serverless WebRTC';
+  const modeText = env.lanEncrypted ? 'Local LAN (TLS 1.3)' : 'Local LAN (Direct HTTP)';
   els.drawerEnvTitle.textContent = env.isDesktop ? `Desktop · ${env.os}` : `${env.os} · ${env.browser}`;
-  els.drawerEnvMeta.textContent = env.lanServer ? `LAN ${env.lanServer.lanIp}:${env.lanServer.port}` : `${env.browser} · ${modeText}`;
+  els.drawerEnvMeta.textContent = `LAN ${env.lanServer.lanIp}:${env.lanServer.port}`;
 
   els.infoEnvKv.replaceChildren();
   appendKvRow(els.infoEnvKv, 'Mode', modeText);
-  appendKvRow(els.infoEnvKv, 'Encryption', isLanMode ? (env.lanEncrypted ? 'LAN TLS 1.3' : 'Off on Local LAN (Fast Mode)') : 'WebRTC DTLS + X25519 + AES-256-GCM');
+  appendKvRow(els.infoEnvKv, 'Transport', env.lanEncrypted ? 'Local TLS 1.3 HTTPS' : 'Direct Local HTTP (Max Speed)');
   appendKvRow(els.infoEnvKv, 'Device Identity', `${identity.alg} (${identity.fingerprint})`);
-  appendKvRow(els.infoEnvKv, 'File Verification', 'SHA-256 · Max 2 GiB');
+  appendKvRow(els.infoEnvKv, 'Transfer Limit', 'Exact Byte-Length Check · Max 2 GiB');
   appendKvRow(els.infoEnvKv, 'Environment', `${env.isDesktop ? 'Desktop' : 'Mobile'} (${env.os} · ${env.browser})`);
-  appendKvRow(els.infoEnvKv, 'Direct to Disk', env.supportsFileSystemAccess ? 'Supported (Non-Overwriting)' : 'Verified Save Button');
-  if (env.lanServer) appendKvRow(els.infoEnvKv, 'Local Address', env.lanServer.lanUrl);
+  appendKvRow(els.infoEnvKv, 'Direct to Disk', env.supportsFileSystemAccess ? 'Supported (Non-Overwriting)' : 'Auto-Download + Save Button');
+  appendKvRow(els.infoEnvKv, 'Local Address', env.lanServer.lanUrl);
 
   els.devAvatarImg.addEventListener('error', () => {
     els.devAvatarImg.classList.add('hidden');
@@ -1169,7 +1140,7 @@ async function init() {
     els.menuDiskMeta.textContent = 'Desktop Chromium';
   }
   if (!env.supportsCameraQr) {
-    els.cameraHint.textContent = 'Camera scanning requires HTTPS. Use GitHub Pages or Desktop LAN TLS 1.3.';
+    els.cameraHint.textContent = 'Tip: Point your phone camera directly at the QR code, or run with --tls for in-browser scanning.';
   }
 
   els.railQuickBtn.addEventListener('click', () => {
@@ -1251,32 +1222,6 @@ async function init() {
     }
   });
 
-  els.safetyTrustBtn.addEventListener('click', async () => {
-    if (!activeVerifiedPeer) return;
-    await upsertDeviceTrust({
-      deviceId: activeVerifiedPeer.deviceId,
-      fingerprint: activeVerifiedPeer.fingerprint,
-      name: activeVerifiedPeer.name,
-      trusted: true,
-      revoked: false,
-    });
-    activeVerifiedPeer.trusted = true;
-    updatePeerUI();
-    showSnackbar('Device marked as trusted');
-  });
-  els.safetyRevokeBtn.addEventListener('click', async () => {
-    if (!activeVerifiedPeer) return;
-    await upsertDeviceTrust({
-      deviceId: activeVerifiedPeer.deviceId,
-      fingerprint: activeVerifiedPeer.fingerprint,
-      name: activeVerifiedPeer.name,
-      trusted: false,
-      revoked: true,
-    });
-    session.disconnectPeer(activeVerifiedPeer.id, 'Device revoked');
-    updatePeerUI();
-    showSnackbar('Device revoked and disconnected');
-  });
 
   els.sendFilesBtn.addEventListener('click', () => els.fileInput.click());
   els.splitMenuToggle.addEventListener('click', (e) => { e.stopPropagation(); toggleSplitMenu(); });
@@ -1457,7 +1402,7 @@ async function init() {
     const parsed = parseRoomHash(hashStr);
     if (!parsed) return;
     const tabHost = getTabHostState();
-    if (tabHost && tabHost.roomCode === parsed.code && tabHost.hostDeviceId === identity.deviceId && (env.transportMode === 'lan-desktop' || !tabHost.hasPassphrase)) {
+    if (tabHost && tabHost.roomCode === parsed.code && tabHost.hostDeviceId === identity.deviceId) {
       await startHostRoom(parsed.code, '', tabHost);
       showSnackbar('Host session restored');
       return;
@@ -1485,14 +1430,12 @@ async function init() {
     if (parsed && parsed.code !== activeCode) handleIncomingHash(location.hash);
   });
 
-  window.addEventListener('offline', () => { if (env.transportMode !== 'lan-desktop') showSnackbar('You are offline'); });
-  window.addEventListener('online', () => { if (env.transportMode !== 'lan-desktop') showSnackbar('Back online'); });
 
   setView('share');
   updatePeerUI();
   updateTransferCountBadge();
 
-  if (env.transportMode === 'lan-desktop') {
+  if (env.lanAvailable) {
     pollOpenLanRooms();
     pollNearbyDesktops();
     setInterval(pollOpenLanRooms, 2000);
@@ -1504,7 +1447,7 @@ async function init() {
     await handleIncomingHash(location.hash);
   } else {
     const tabHost = getTabHostState();
-    if (tabHost && tabHost.hostDeviceId === identity.deviceId && (env.transportMode === 'lan-desktop' || !tabHost.hasPassphrase)) {
+    if (tabHost && tabHost.hostDeviceId === identity.deviceId) {
       await startHostRoom(tabHost.roomCode, '', tabHost);
       showSnackbar('Host session restored');
     }

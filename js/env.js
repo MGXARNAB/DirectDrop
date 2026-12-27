@@ -1,4 +1,4 @@
-/** DirectDrop v3 — Environment & Desktop Auto-Detection */
+/** DirectDrop — Local LAN Environment & Capability Detection */
 export function detectOS() {
   const ua = navigator.userAgent || '';
   const platform = navigator.userAgentData?.platform || navigator.platform || '';
@@ -32,19 +32,6 @@ export function isDesktopFormFactor() {
   return os === 'Linux' || os === 'Windows' || os === 'macOS';
 }
 
-function isLocalHostOrigin() {
-  const host = location.hostname || '';
-  return (
-    host === 'localhost' ||
-    host === '127.0.0.1' ||
-    host === '[::1]' ||
-    host.endsWith('.local') ||
-    /^192\.168\.\d+\.\d+$/.test(host) ||
-    /^10\.\d+\.\d+\.\d+$/.test(host) ||
-    /^172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+$/.test(host)
-  );
-}
-
 export async function detectEnvironment() {
   const os = detectOS();
   const browser = detectBrowser();
@@ -54,13 +41,15 @@ export async function detectEnvironment() {
   const supportsFileSystemAccess = Boolean(
     isDesktop && window.isSecureContext && typeof window.showDirectoryPicker === 'function'
   );
-  const supportsCameraQr = Boolean(window.isSecureContext && navigator.mediaDevices?.getUserMedia);
+  const supportsCameraQr = Boolean(
+    window.isSecureContext && navigator.mediaDevices?.getUserMedia && typeof window.BarcodeDetector === 'function'
+  );
   const supportsWebCrypto = Boolean(window.crypto && window.crypto.subtle);
 
   let lanServer = null;
-  if ((location.protocol === 'http:' || location.protocol === 'https:') && isLocalHostOrigin()) {
+  if (location.protocol === 'http:' || location.protocol === 'https:') {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 200);
+    const timer = setTimeout(() => controller.abort(), 800);
     try {
       const res = await fetch('/api/lan-info', { cache: 'no-store', signal: controller.signal });
       if (res.ok) {
@@ -71,6 +60,7 @@ export async function detectEnvironment() {
     finally { clearTimeout(timer); }
   }
 
+  const isLoopback = location.hostname === 'localhost' || location.hostname === '127.0.0.1' || location.hostname === '[::1]';
   return {
     os,
     browser,
@@ -82,8 +72,9 @@ export async function detectEnvironment() {
     supportsWebCrypto,
     isSecureContext: window.isSecureContext,
     transportMode: 'lan-desktop',
+    lanAvailable: Boolean(lanServer),
     lanEncrypted: Boolean(lanServer?.encrypted),
     lanServer,
-    deviceName: (lanServer?.deviceName && (location.hostname === 'localhost' || location.hostname === '127.0.0.1' || location.hostname === '[::1]')) ? lanServer.deviceName : `${os} ${browser}`,
+    deviceName: (lanServer?.deviceName && isLoopback) ? lanServer.deviceName : `${os} ${browser}`,
   };
 }
