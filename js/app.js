@@ -1,14 +1,14 @@
-import { detectEnvironment, getWindowSizeClass, setSavedDeviceAlias } from './env.js?v=4.4';
+import { detectEnvironment, getWindowSizeClass, setSavedDeviceAlias } from './env.js?v=5.0';
 import {
   getDeviceIdentity, listTrustedDevices, upsertDeviceTrust, removeDeviceRecord,
-} from './security.js?v=4.4';
-import { PeerSession, WifiDiscovery, getTabHostState } from './p2p.js?v=4.4';
-import { TransferEngine, formatBytes, formatSpeed, formatEta } from './transfer.js?v=4.4';
-import { SPRINGS, springReveal } from './motion.js?v=4.4';
+} from './security.js?v=5.0';
+import { PeerSession, WifiDiscovery, getTabHostState } from './p2p.js?v=5.0';
+import { TransferEngine, formatBytes, formatSpeed, formatEta } from './transfer.js?v=5.0';
+import { SPRINGS, springReveal } from './motion.js?v=5.0';
 
 let _qrModPromise = null;
 function loadQrMod() {
-  if (!_qrModPromise) _qrModPromise = import('./qr.js?v=4.4');
+  if (!_qrModPromise) _qrModPromise = import('./qr.js?v=5.0');
   return _qrModPromise;
 }
 
@@ -157,9 +157,59 @@ const els = {
   transferEmpty: $('transferEmpty'),
   transferList: $('transferList'),
   clearDoneBtn: $('clearDoneBtn'),
+  navDriveBtn: $('navDriveBtn'),
+  drivePane: $('drivePane'),
+  driveHostBar: $('driveHostBar'),
+  driveHostForm: $('driveHostForm'),
+  driveHostPathInput: $('driveHostPathInput'),
+  driveRootsStrip: $('driveRootsStrip'),
+  driveBreadcrumbs: $('driveBreadcrumbs'),
+  driveControlsRow: $('driveControlsRow'),
+  driveSearchInput: $('driveSearchInput'),
+  driveSortBtn: $('driveSortBtn'),
+  driveSortLabel: $('driveSortLabel'),
+  driveToolbar: $('driveToolbar'),
+  driveSelectAll: $('driveSelectAll'),
+  driveUploadBtn: $('driveUploadBtn'),
+  driveUploadFolderBtn: $('driveUploadFolderBtn'),
+  driveUploadInput: $('driveUploadInput'),
+  driveFolderInput: $('driveFolderInput'),
+  driveUploadProgress: $('driveUploadProgress'),
+  driveUploadText: $('driveUploadText'),
+  driveUploadBar: $('driveUploadBar'),
+  drivePasteBtn: $('drivePasteBtn'),
+  driveZipBtn: $('driveZipBtn'),
+  driveZipBtnLabel: $('driveZipBtnLabel'),
+  driveDeleteSelBtn: $('driveDeleteSelBtn'),
+  driveQrBtn: $('driveQrBtn'),
+  driveCopyLinkBtn: $('driveCopyLinkBtn'),
+  driveRefreshBtn: $('driveRefreshBtn'),
+  driveEmpty: $('driveEmpty'),
+  driveEmptyText: $('driveEmptyText'),
+  driveList: $('driveList'),
+  lanClientsSection: $('lanClientsSection'),
+  ipApproveToggle: $('ipApproveToggle'),
+  lanClientsEmpty: $('lanClientsEmpty'),
+  lanClientsList: $('lanClientsList'),
+  mediaBackdrop: $('mediaBackdrop'),
+  mediaDialog: $('mediaDialog'),
+  mediaDialogTitle: $('mediaDialogTitle'),
+  mediaCloseBtn: $('mediaCloseBtn'),
+  mediaStage: $('mediaStage'),
+  mediaPrevBtn: $('mediaPrevBtn'),
+  mediaNextBtn: $('mediaNextBtn'),
+  mediaCounter: $('mediaCounter'),
+  mediaDownloadLink: $('mediaDownloadLink'),
+  folderQrBackdrop: $('folderQrBackdrop'),
+  folderQrDialog: $('folderQrDialog'),
+  folderQrTitle: $('folderQrTitle'),
+  folderQrCloseBtn: $('folderQrCloseBtn'),
+  folderQrCanvas: $('folderQrCanvas'),
+  folderQrUrl: $('folderQrUrl'),
+  folderQrCopyBtn: $('folderQrCopyBtn'),
 };
 
-let env = null, identity = null, session = null, engine = null, discovery = null;
+let env = null, identity = null, session = null, engine = null, discovery = null, driveCtrl = null;
 let activeView = 'share', activeCode = null, qrVisible = true;
 let activeVerifiedPeer = null, pendingInvite = null;
 let qrVideoStream = null, qrScanRaf = 0, snackbarTimer = null, countdownTimer = null;
@@ -225,16 +275,21 @@ function setView(view) {
   if (isExpanded && view === 'transfers') view = 'share';
   activeView = view;
   if (view !== 'join') stopQrScanner();
-  els.workspace.classList.toggle('is-desktop-split', isExpanded);
+  const isDrive = view === 'drive';
+  els.workspace.classList.toggle('is-desktop-split', isExpanded && !isDrive);
+  els.workspace.classList.toggle('is-drive-full', isDrive);
   if (isExpanded) {
-    els.sharePane.classList.toggle('hidden', view === 'join');
+    els.sharePane.classList.toggle('hidden', view !== 'share');
     els.joinPane.classList.toggle('hidden', view !== 'join');
-    els.transfersPane.classList.remove('hidden');
+    els.drivePane.classList.toggle('hidden', !isDrive);
+    els.transfersPane.classList.toggle('hidden', isDrive);
   } else {
     els.sharePane.classList.toggle('hidden', view !== 'share');
     els.joinPane.classList.toggle('hidden', view !== 'join');
     els.transfersPane.classList.toggle('hidden', view !== 'transfers');
+    els.drivePane.classList.toggle('hidden', !isDrive);
   }
+  if (isDrive && driveCtrl) driveCtrl.refresh();
   els.navButtons.forEach((btn) => {
     const isActive = btn.dataset.nav === view;
     if (isActive) btn.setAttribute('aria-current', 'page');
@@ -627,7 +682,7 @@ async function leaveRoom(notify = true) {
   activeCode = null;
   activeVerifiedPeer = null;
   pendingIdleFiles = [];
-  if (location.hash) history.replaceState(null, '', location.pathname);
+  if (/^#\d{6}/.test(location.hash)) history.replaceState(null, '', location.pathname);
   els.createPassInput.value = '';
   els.joinPassInput.value = '';
   els.createPassField.classList.add('hidden');
@@ -702,6 +757,7 @@ async function refreshTrustedDialog() {
     row.append(info, actions);
     els.trustedList.appendChild(row);
   }
+  if (driveCtrl) await driveCtrl.refreshClients();
 }
 
 function updateTransferCountBadge() {
@@ -1158,6 +1214,22 @@ async function init() {
   updateTransferCountBadge();
 
   els.navButtons.forEach((btn) => btn.addEventListener('click', () => setView(btn.dataset.nav)));
+  els.trustBtn.addEventListener('click', async () => {
+    await refreshTrustedDialog();
+    setDialog(els.trustBackdrop, els.trustDialog, true, els.trustBtn);
+  });
+  els.trustCloseBtn.addEventListener('click', () => setDialog(els.trustBackdrop, els.trustDialog, false));
+  els.trustBackdrop.addEventListener('click', (e) => { if (e.target === els.trustBackdrop) setDialog(els.trustBackdrop, els.trustDialog, false); });
+  els.toggleCreatePassBtn.addEventListener('click', () => {
+    const isNowHidden = els.createPassField.classList.toggle('hidden');
+    els.toggleCreatePassBtn.setAttribute('aria-expanded', String(!isNowHidden));
+    if (!isNowHidden) els.createPassInput.focus();
+  });
+  els.toggleJoinPassBtn?.addEventListener('click', () => {
+    const isNowHidden = els.joinPassField.classList.toggle('hidden');
+    els.toggleJoinPassBtn.setAttribute('aria-expanded', String(!isNowHidden));
+    if (!isNowHidden) els.joinPassInput.focus();
+  });
   els.createPassInput.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && session && !activeCode) {
       e.preventDefault();
@@ -1358,11 +1430,6 @@ async function init() {
   });
   els.contextFab.addEventListener('click', () => els.fileInput.click());
 
-  els.toggleCreatePassBtn.addEventListener('click', () => {
-    const isNowHidden = els.createPassField.classList.toggle('hidden');
-    els.toggleCreatePassBtn.setAttribute('aria-expanded', String(!isNowHidden));
-    if (!isNowHidden) els.createPassInput.focus();
-  });
   els.createRoomBtn.addEventListener('click', () => startHostRoom(generateSixDigitCode(), els.createPassInput.value.trim()));
 
   if (typeof navigator.share === 'function' && !env.isDesktop) {
@@ -1497,11 +1564,6 @@ async function init() {
     if (!els.dropZone.classList.contains('is-disabled') && e.dataTransfer?.files?.length) engine.sendFiles(e.dataTransfer.files);
   });
 
-  els.toggleJoinPassBtn?.addEventListener('click', () => {
-    const isNowHidden = els.joinPassField.classList.toggle('hidden');
-    els.toggleJoinPassBtn.setAttribute('aria-expanded', String(!isNowHidden));
-    if (!isNowHidden) els.joinPassInput.focus();
-  });
 
   els.joinCodeInput.addEventListener('keydown', (e) => {
     if (e.key === 'Backspace' && els.joinCodeInput.selectionStart === 4 && els.joinCodeInput.selectionEnd === 4 && els.joinCodeInput.value[3] === ' ') {
@@ -1571,12 +1633,6 @@ async function init() {
     updateTransferCountBadge();
   });
 
-  els.trustBtn.addEventListener('click', async () => {
-    await refreshTrustedDialog();
-    setDialog(els.trustBackdrop, els.trustDialog, true, els.trustBtn);
-  });
-  els.trustCloseBtn.addEventListener('click', () => setDialog(els.trustBackdrop, els.trustDialog, false));
-  els.trustBackdrop.addEventListener('click', (e) => { if (e.target === els.trustBackdrop) setDialog(els.trustBackdrop, els.trustDialog, false); });
 
 
 
@@ -1597,7 +1653,10 @@ async function init() {
       if (!els.trustBackdrop.classList.contains('hidden')) setDialog(els.trustBackdrop, els.trustDialog, false);
       if (!els.themeBackdrop.classList.contains('hidden')) setDialog(els.themeBackdrop, els.themeDialog, false);
       if (!els.infoBackdrop.classList.contains('hidden')) setDialog(els.infoBackdrop, els.infoDialog, false);
+      if (!els.mediaBackdrop.classList.contains('hidden')) driveCtrl?.closeMediaDialog();
+      if (!els.folderQrBackdrop.classList.contains('hidden')) driveCtrl?.closeFolderQrDialog();
     }
+    if (driveCtrl && driveCtrl.handleMediaKey(e.key)) { e.preventDefault(); return; }
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'o' && activeCode && session.getVerifiedPeers().length > 0) {
       e.preventDefault(); els.fileInput.click();
     }
@@ -1636,6 +1695,7 @@ async function init() {
   }
 
   window.addEventListener('hashchange', () => {
+    if (driveCtrl && driveCtrl.handleDeepLink(location.hash)) return;
     const parsed = parseRoomHash(location.hash);
     if (parsed && parsed.code !== activeCode) handleIncomingHash(location.hash);
   });
@@ -1646,6 +1706,18 @@ async function init() {
   updateTransferCountBadge();
 
   if (env.lanAvailable) {
+    els.navDriveBtn.classList.remove('hidden');
+    driveCtrl = initDriveModule({
+      env,
+      els,
+      makeIcon,
+      setDialog,
+      showSnackbar,
+      formatBytes,
+      loadQrMod,
+      onNavigateDrive: () => setView('drive'),
+    });
+    driveCtrl.refresh();
     pollOpenLanRooms();
     pollNearbyDesktops();
     setInterval(pollOpenLanRooms, 2000);
@@ -1653,6 +1725,9 @@ async function init() {
     document.addEventListener('visibilitychange', () => { if (!document.hidden && !activeCode) { pollOpenLanRooms(); pollNearbyDesktops(); } });
   }
 
+  if (driveCtrl && driveCtrl.handleDeepLink(location.hash)) {
+    return;
+  }
   if (location.hash) {
     await handleIncomingHash(location.hash);
   } else {
