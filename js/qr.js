@@ -1,4 +1,5 @@
-/** DirectDrop — Zero-Dependency Offline ISO/IEC 18004 QR Generator (ECC Level M, V1–V10) */
+// ISO/IEC 18004 QR encoder (ECC level M, versions 1-10)
+
 const EXP = new Uint8Array(512);
 const LOG = new Uint8Array(256);
 {

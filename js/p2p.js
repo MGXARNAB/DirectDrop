@@ -1,21 +1,351 @@
-/**
- * DirectDrop — Local LAN Peer Session, Pairing Lifecycle & SSE Signaling
- * - Single-use 5-minute pairing codes, 30s rotating QR nonces, 5-attempt lockout
- * - 1-minute auto-pause when idle with zero peers + one-tap Resume
- * - Multi-layer No-Self-Join enforcement (same tab, cross-tab BroadcastChannel, LAN server)
- * - Persistent host-reload restoration without duplicate peers
- */
+import { randomBytes, toB64Url, sha256Bytes, toHex } from './security.js?v=4.1';
 
-import { randomBytes, toB64Url } from './security.js?v=3.7';
-
-const PAIR_TTL_MS = 5 * 60 * 1000;      // 5-minute pairing expiry
-const QR_REFRESH_MS = 30 * 1000;        // 30-second QR rotation
-const WAIT_PAUSE_MS = 60 * 1000;        // 1-minute auto-pause if no device connects
-const IDLE_TIMEOUT_MS = 5 * 60 * 1000;  // 5-minute idle peer timeout
+const NORM_PATH = (location.pathname || '/').replace(/\/index\.html$/i, '').replace(/\/+$/, '') || '/';
+const APP_NAMESPACE = `directdrop-v4:${(location.hostname || 'local').toLowerCase()}${NORM_PATH}`;
+const PAIR_TTL_MS = 5 * 60 * 1000;
+const QR_REFRESH_MS = 30 * 1000;
+const WAIT_PAUSE_MS = 60 * 1000;
+const IDLE_TIMEOUT_MS = 5 * 60 * 1000;
 const MAX_PAIR_ATTEMPTS = 5;
+const MAX_PEERS = 4;
 
 const HOST_REGISTRY_KEY = 'dd-v3-host-rooms';
 const TAB_HOST_KEY = 'dd-v3-tab-host';
+
+// STUN-only ICE config; avoids third-party TURN relays for local Wi-Fi transfers
+const STUN_ONLY_ICE = {
+  iceServers: [
+    { urls: 'stun:stun.l.google.com:19302' },
+    { urls: 'stun:stun1.l.google.com:19302' },
+    { urls: 'stun:stun.cloudflare.com:3478' },
+  ],
+  iceCandidatePoolSize: 4,
+};
+
+let _trysteroPromise = null;
+function loadTrystero() {
+  if (!_trysteroPromise) {
+    _trysteroPromise = import('https://esm.run/trystero@0.27').catch((err) => {
+      _trysteroPromise = null;
+      throw err;
+    });
+  }
+  return _trysteroPromise;
+}
+
+function isPrivateIp(ip = '') {
+  return (
+    ip.endsWith('.local') || ip.startsWith('192.168.') || ip.startsWith('10.') ||
+    /^172\.(1[6-9]|2\d|3[0-1])\./.test(ip) || ip.startsWith('fe80:') || ip.startsWith('fd') || ip.startsWith('fc')
+  );
+}
+
+export async function inspectPeerRoute(pc) {
+  if (!pc || typeof pc.getStats !== 'function') return 'direct';
+  try {
+    const stats = await pc.getStats();
+    let selectedPair = null;
+    const candidates = new Map();
+    stats.forEach((report) => {
+      if (report.type === 'local-candidate' || report.type === 'remote-candidate') candidates.set(report.id, report);
+      if (report.type === 'transport' && report.selectedCandidatePairId) selectedPair = stats.get(report.selectedCandidatePairId);
+      if (!selectedPair && report.type === 'candidate-pair' && report.state === 'succeeded' && report.nominated) selectedPair = report;
+    });
+    if (!selectedPair) return 'direct';
+    const local = candidates.get(selectedPair.localCandidateId);
+    const remote = candidates.get(selectedPair.remoteCandidateId);
+    if (!local || !remote) return 'direct';
+    const localLan = local.candidateType === 'host' || isPrivateIp(local.address || local.ip);
+    const remoteLan = remote.candidateType === 'host' || isPrivateIp(remote.address || remote.ip);
+    return localLan && remoteLan ? 'lan' : 'internet';
+  } catch {
+    return 'direct';
+  }
+}
+
+// Resolve router public IPv4 via ipify, falling back to STUN srflx candidates
+async function detectPublicIpv4() {
+  const fromIpify = async () => {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 3000);
+    try {
+      const res = await fetch('https://api.ipify.org?format=json', { cache: 'no-store', signal: ctrl.signal });
+      if (!res.ok) return '';
+      const data = await res.json();
+      const ip = String(data?.ip || '').trim();
+      return /^\d{1,3}(\.\d{1,3}){3}$/.test(ip) ? ip : '';
+    } catch {
+      return '';
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  const fromStun = () => new Promise((resolve) => {
+    if (typeof RTCPeerConnection === 'undefined') { resolve(''); return; }
+    let done = false;
+    const finish = (ip) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      try { pc.close(); } catch {}
+      resolve(ip);
+    };
+    const pc = new RTCPeerConnection({
+      iceServers: [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun.cloudflare.com:3478' }],
+    });
+    const timer = setTimeout(() => finish(''), 3000);
+    pc.onicecandidate = (e) => {
+      const cand = e.candidate?.candidate || '';
+      if (!cand.includes('typ srflx')) return;
+      const m = cand.match(/\b(\d{1,3}(?:\.\d{1,3}){3})\b/);
+      if (m && !isPrivateIp(m[1])) finish(m[1]);
+    };
+    try {
+      pc.createDataChannel('dd-ip-probe');
+      pc.createOffer().then((o) => pc.setLocalDescription(o)).catch(() => finish(''));
+    } catch {
+      finish('');
+    }
+  });
+
+  const ip1 = await fromIpify();
+  if (ip1) return ip1;
+  return await fromStun();
+}
+
+export class WifiDiscovery {
+  constructor(env, identity, callbacks) {
+    this.env = env;
+    this.identity = identity;
+    this.cb = callbacks || {};
+    this.selfPeerId = toB64Url(randomBytes(9));
+    this.devices = new Map();
+
+    this._started = false;
+    this._es = null;
+    this._reconnectTimer = null;
+    this._lobbyRoom = null;
+    this._helloAction = null;
+    this._inviteAction = null;
+    this._status = 'idle';
+  }
+
+  getDevices() {
+    return [...this.devices.values()].filter((d) => d.deviceId !== this.identity.deviceId);
+  }
+
+  getStatus() { return this._status; }
+
+  async start() {
+    if (this._started) return;
+    this._started = true;
+    this._status = 'scanning';
+    this.cb.onStatusChange?.('scanning');
+
+    if (this.env.transportMode === 'lan-desktop') {
+      await this._startLanPresence();
+    } else {
+      await this._startWebWifiLobby();
+    }
+  }
+
+  async updateName(newName) {
+    this.env.deviceName = newName;
+    if (!this._started) return;
+    if (this.env.transportMode === 'lan-desktop') {
+      await this._postLanPresenceJoin().catch(() => {});
+    } else if (this._helloAction) {
+      this._helloAction.send(this._buildProfile()).catch(() => {});
+    }
+  }
+
+  async sendInvite(targetPeerId, roomCode, qrNonce = '') {
+    if (this.env.transportMode === 'lan-desktop') {
+      const res = await fetch('/api/lan/presence/invite', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          fromPeer: this.selfPeerId,
+          toPeer: targetPeerId,
+          roomCode,
+          qrNonce,
+        }),
+      });
+      if (!res.ok) throw new Error('Device is no longer online');
+      return;
+    }
+    if (!this._inviteAction) throw new Error('Wi-Fi discovery is not active');
+    await this._inviteAction.send({
+      fromPeer: this.selfPeerId,
+      fromDeviceId: this.identity.deviceId,
+      fromName: this.env.deviceName,
+      fromType: this.env.deviceType,
+      roomCode,
+      qrNonce,
+    }, { target: targetPeerId });
+  }
+
+  stop() {
+    this._started = false;
+    clearTimeout(this._reconnectTimer);
+    this._reconnectTimer = null;
+    if (this._es) { this._es.close(); this._es = null; }
+    if (this.env.transportMode === 'lan-desktop') {
+      fetch(`/api/lan/presence/leave?peer=${encodeURIComponent(this.selfPeerId)}`, {
+        method: 'POST',
+        keepalive: true,
+      }).catch(() => {});
+    }
+    if (this._lobbyRoom) {
+      try { this._lobbyRoom.leave(); } catch {}
+      this._lobbyRoom = null;
+      this._helloAction = null;
+      this._inviteAction = null;
+    }
+    this.devices.clear();
+  }
+
+  _buildProfile() {
+    return {
+      deviceId: this.identity.deviceId,
+      name: this.env.deviceName,
+      deviceType: this.env.deviceType,
+      os: this.env.os,
+      browser: this.env.browser,
+    };
+  }
+
+  async _postLanPresenceJoin() {
+    const res = await fetch('/api/lan/presence/join', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        peer: this.selfPeerId,
+        ...this._buildProfile(),
+      }),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    if (Array.isArray(data?.devices)) this._applyLanDeviceList(data.devices);
+  }
+
+  _applyLanDeviceList(list) {
+    this.devices.clear();
+    for (const d of list) {
+      if (!d || d.id === this.selfPeerId || d.deviceId === this.identity.deviceId) continue;
+      this.devices.set(d.id, d);
+    }
+    this.cb.onDevicesChange?.(this.getDevices());
+  }
+
+  async _startLanPresence() {
+    try {
+      await this._postLanPresenceJoin();
+      if (!this._started) return;
+      this._status = 'ready';
+      this.cb.onStatusChange?.('ready');
+
+      if (this._es) this._es.close();
+      const es = new EventSource(`/api/lan/presence/events?peer=${encodeURIComponent(this.selfPeerId)}`);
+      this._es = es;
+
+      es.addEventListener('devices', (e) => {
+        try {
+          const list = JSON.parse(e.data);
+          if (Array.isArray(list)) this._applyLanDeviceList(list);
+        } catch {}
+      });
+
+      es.addEventListener('invite', (e) => {
+        try {
+          const inv = JSON.parse(e.data);
+          if (inv && inv.roomCode && inv.fromDeviceId !== this.identity.deviceId) {
+            this.cb.onInvite?.(inv);
+          }
+        } catch {}
+      });
+
+      es.onerror = () => {
+        if (!this._started || this._es !== es) return;
+        if (es.readyState === EventSource.CLOSED) {
+          clearTimeout(this._reconnectTimer);
+          this._reconnectTimer = setTimeout(() => {
+            if (this._started) this._startLanPresence();
+          }, 2000);
+        }
+      };
+    } catch {
+      if (!this._started) return;
+      this._status = 'unavailable';
+      this.cb.onStatusChange?.('unavailable');
+      clearTimeout(this._reconnectTimer);
+      this._reconnectTimer = setTimeout(() => {
+        if (this._started) this._startLanPresence();
+      }, 3000);
+    }
+  }
+
+  async _startWebWifiLobby() {
+    try {
+      const [publicIp, trystero] = await Promise.all([detectPublicIpv4(), loadTrystero()]);
+      if (!this._started) return;
+      if (!publicIp || !window.crypto?.subtle) {
+        this._status = 'unavailable';
+        this.cb.onStatusChange?.('unavailable');
+        return;
+      }
+
+      const enc = new TextEncoder();
+      const hashHex = toHex(await sha256Bytes(enc.encode(`directdrop-wifi-lobby-v4:${publicIp}`))).slice(0, 24);
+      const room = trystero.joinRoom({
+        appId: `${APP_NAMESPACE}:lobby`,
+        identity: 'none',
+        rtcConfig: STUN_ONLY_ICE,
+      }, `wifi-${hashHex}`);
+
+      this._lobbyRoom = room;
+      this._helloAction = room.makeAction('dd-v4-hello');
+      this._inviteAction = room.makeAction('dd-v4-invite');
+
+      this._helloAction.onMessage((profile, { peerId }) => {
+        if (!profile || !profile.deviceId || profile.deviceId === this.identity.deviceId) return;
+        this.devices.set(peerId, {
+          id: peerId,
+          deviceId: String(profile.deviceId),
+          name: String(profile.name || 'Nearby Device').replace(/[\x00-\x1f]/g, '').slice(0, 36),
+          deviceType: profile.deviceType === 'mobile' ? 'mobile' : 'desktop',
+          os: String(profile.os || '').slice(0, 24),
+          browser: String(profile.browser || '').slice(0, 24),
+        });
+        this.cb.onDevicesChange?.(this.getDevices());
+      });
+
+      this._inviteAction.onMessage((inv) => {
+        if (inv && inv.roomCode && inv.fromDeviceId !== this.identity.deviceId) {
+          this.cb.onInvite?.(inv);
+        }
+      });
+
+      room.onPeerJoin(({ peerId }) => {
+        this._helloAction?.send(this._buildProfile(), { target: peerId }).catch(() => {});
+      }, { replay: true });
+
+      room.onPeerLeave(({ peerId }) => {
+        if (this.devices.delete(peerId)) {
+          this.cb.onDevicesChange?.(this.getDevices());
+        }
+      });
+
+      this._status = 'ready';
+      this.cb.onStatusChange?.('ready');
+    } catch {
+      if (!this._started) return;
+      this._status = 'unavailable';
+      this.cb.onStatusChange?.('unavailable');
+    }
+  }
+}
 
 function loadHostRegistry() {
   try {
@@ -51,9 +381,9 @@ export class PeerSession {
     this.env = env;
     this.identity = identity;
     this.cb = callbacks || {};
-    this.mode = 'lan-desktop';
+    this.mode = env.transportMode;
 
-    this.role = null;          // 'host' | 'joiner'
+    this.role = null;
     this.code = null;
     this.passphrase = '';
     this.hasPassphrase = false;
@@ -69,11 +399,14 @@ export class PeerSession {
     this.activeQrNonces = [];
 
     this.peers = new Map();
+    this.room = null;
+    this.sigAction = null;
     this.eventSource = null;
     this.lanToken = null;
     this.paused = false;
     this.waitDeadline = 0;
 
+    this._routeTimer = null;
     this._qrTimer = null;
     this._idleTimer = null;
     this._waitPauseTimer = null;
@@ -83,7 +416,6 @@ export class PeerSession {
     this._joinSeq = 0;
     this._opChain = Promise.resolve();
 
-    // Cross-tab same-device host detector (same browser profile, zero fingerprinting)
     this._bc = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('directdrop-v3-tabs') : null;
     if (this._bc) {
       this._bc.addEventListener('message', (e) => {
@@ -118,9 +450,12 @@ export class PeerSession {
   }
 
   getSecuritySummary() {
-    return this.env.lanEncrypted
-      ? { encrypted: true, icon: 'lock', title: 'Local TLS 1.3 Enabled' }
-      : { encrypted: false, icon: 'wifi', title: 'Local Wi-Fi · Direct Speed' };
+    if (this.mode === 'lan-desktop') {
+      return this.env.lanEncrypted
+        ? { encrypted: true, icon: 'lock', title: 'Local TLS 1.3 Enabled' }
+        : { encrypted: false, icon: 'wifi', title: 'Local Wi-Fi · Direct Speed' };
+    }
+    return { encrypted: true, icon: 'verified_user', title: 'Same-Wi-Fi Direct E2EE · Free' };
   }
 
   async isLocalDeviceHosting(code) {
@@ -177,7 +512,10 @@ export class PeerSession {
       this._startHostTimers();
       this._startWaitPauseTimer();
 
-      return this._connectLan(code, password, seq);
+      if (this.mode === 'lan-desktop') {
+        return this._connectLan(code, password, seq);
+      }
+      return this._connectWebRTC(code, password, seq);
     });
     this._opChain = task.catch(() => {});
     return task;
@@ -206,7 +544,10 @@ export class PeerSession {
       this._startIdleTimer();
       this._startWaitPauseTimer();
 
-      return this._connectLan(code, password, seq);
+      if (this.mode === 'lan-desktop') {
+        return this._connectLan(code, password, seq);
+      }
+      return this._connectWebRTC(code, password, seq);
     });
     this._opChain = task.catch(() => {});
     return task;
@@ -220,7 +561,7 @@ export class PeerSession {
     this.failedAttempts = 0;
     this._rotateQrNonce(false);
     this._persistHostState();
-    if (this.lanToken) {
+    if (this.mode === 'lan-desktop' && this.lanToken) {
       await fetch(`/api/lan/rotate-code?room=${encodeURIComponent(this.code)}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Room-Token': this.lanToken },
@@ -228,6 +569,37 @@ export class PeerSession {
       }).catch(() => {});
     }
     if (this.peers.size === 0 && !this.paused) this._startWaitPauseTimer();
+    this.cb.onPairingUpdate?.(this.getPairingMeta());
+  }
+
+  validatePairingAttempt(providedQrNonce) {
+    if (this.role !== 'host') return { ok: false, code: 'not-host', message: 'Peer is not a room host.' };
+    if (Date.now() > this.expiresAt) {
+      return { ok: false, code: 'code-expired', message: 'Pairing code expired (5-minute limit). Ask host for a new code.' };
+    }
+    if (this.failedAttempts >= MAX_PAIR_ATTEMPTS) {
+      return { ok: false, code: 'too-many-attempts', message: 'Too many failed pairing attempts. Code locked.' };
+    }
+    if (this.pairConsumed) {
+      return { ok: false, code: 'code-used', message: 'This single-use pairing code was already used.' };
+    }
+    if (this.peers.size >= MAX_PEERS) {
+      return { ok: false, code: 'room-full', message: 'Room reached maximum peer capacity.' };
+    }
+    if (providedQrNonce && !this.activeQrNonces.includes(providedQrNonce)) {
+      this.failedAttempts++;
+      return { ok: false, code: 'qr-expired', message: 'QR code expired (refreshes every 30s). Scan the latest QR.' };
+    }
+    return { ok: true };
+  }
+
+  recordFailedPairing() {
+    this.failedAttempts++;
+    this.cb.onPairingUpdate?.(this.getPairingMeta());
+  }
+
+  consumePairingCode() {
+    this.pairConsumed = true;
     this.cb.onPairingUpdate?.(this.getPairingMeta());
   }
 
@@ -252,7 +624,7 @@ export class PeerSession {
     const fresh = toB64Url(randomBytes(12));
     this.activeQrNonces = this.qrNonce ? [fresh, this.qrNonce] : [fresh];
     this.qrNonce = fresh;
-    if (notifyServer && this.lanToken && this.code) {
+    if (notifyServer && this.mode === 'lan-desktop' && this.lanToken && this.code) {
       fetch(`/api/lan/qr-nonce?room=${encodeURIComponent(this.code)}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Room-Token': this.lanToken },
@@ -350,11 +722,12 @@ export class PeerSession {
       this.paused = true;
       this._clearWaitPauseTimer();
       clearTimeout(this._lanReconnectTimer); this._lanReconnectTimer = null;
+      clearInterval(this._routeTimer); this._routeTimer = null;
       clearInterval(this._qrTimer); this._qrTimer = null;
       clearInterval(this._idleTimer); this._idleTimer = null;
 
       if (this.eventSource) { this.eventSource.close(); this.eventSource = null; }
-      if (this.code && this.lanToken) {
+      if (this.mode === 'lan-desktop' && this.code && this.lanToken) {
         const tok = this.lanToken;
         this.lanToken = null;
         fetch(`/api/lan/leave?room=${encodeURIComponent(this.code)}`, {
@@ -363,6 +736,8 @@ export class PeerSession {
           keepalive: true,
         }).catch(() => {});
       }
+      if (this.room) { try { await this.room.leave(); } catch {} this.room = null; }
+      this.sigAction = null;
       if (seq === this._joinSeq) {
         this.cb.onPauseChange?.(true, reason);
       }
@@ -395,14 +770,20 @@ export class PeerSession {
 
       this._startWaitPauseTimer();
       this.cb.onPauseChange?.(false, '');
-      return this._connectLan(this.code, this.passphrase, seq);
+
+      if (this.mode === 'lan-desktop') {
+        return this._connectLan(this.code, this.passphrase, seq);
+      }
+      return this._connectWebRTC(this.code, this.passphrase, seq);
     });
     this._opChain = task.catch(() => {});
     return task;
   }
 
   disconnectPeer(peerId, reason = 'Disconnected') {
-    if (!this.peers.has(peerId)) return;
+    const entry = this.peers.get(peerId);
+    if (!entry) return;
+    try { entry.connection?.close?.(); } catch {}
     this.peers.delete(peerId);
     this.cb.onPeerLeave?.(peerId, reason);
     this.cb.onPeersChange?.(this.getPeerList());
@@ -410,13 +791,96 @@ export class PeerSession {
   }
 
   async sendSignal(peerId, payload) {
-    if (!this.code || !this.lanToken) return;
-    const res = await fetch(`/api/lan/signal?room=${encodeURIComponent(this.code)}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Room-Token': this.lanToken },
-      body: JSON.stringify({ to: peerId, payload }),
+    if (this.mode === 'lan-desktop') {
+      if (!this.code || !this.lanToken) return;
+      const res = await fetch(`/api/lan/signal?room=${encodeURIComponent(this.code)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Room-Token': this.lanToken },
+        body: JSON.stringify({ to: peerId, payload }),
+      });
+      if (!res.ok) throw new Error(`Signal failed (${res.status})`);
+      return;
+    }
+    if (this.sigAction) {
+      await this.sigAction.send(payload, { target: peerId });
+    }
+  }
+
+  async _connectWebRTC(code, password, seq) {
+    const trystero = await loadTrystero();
+    if (seq !== this._joinSeq) return null;
+
+    const config = {
+      appId: APP_NAMESPACE,
+      identity: 'none',
+      rtcConfig: STUN_ONLY_ICE,
+      maxReceiveBytes: 2 * 1024 ** 3,
+    };
+    if (password) config.password = password;
+
+    this.room = trystero.joinRoom(config, code);
+    this.sigAction = this.room.makeAction('dd-v3-sig');
+    this.sigAction.onMessage((payload, { peerId }) => {
+      this.touchPeer(peerId);
+      for (const fn of this._signalHandlers) fn(peerId, payload);
     });
-    if (!res.ok) throw new Error(`Signal failed (${res.status})`);
+
+    this.cb.onRoomReady?.();
+
+    if (typeof this.room.onError === 'function') {
+      this.room.onError((err) => {
+        if (this.getVerifiedPeers().length > 0 && (err?.code === 'relay-failed' || err?.code === 'ice-failed')) return;
+        this.cb.onError?.(err);
+      });
+    }
+
+    this.room.onPeerJoin(({ peerId }) => {
+      if (this.peers.size >= MAX_PEERS) return;
+      const peerMap = this.room.getPeers();
+      const entry = peerMap[peerId];
+      const pc = entry?.connection || (entry instanceof RTCPeerConnection ? entry : null);
+      this.peers.set(peerId, {
+        id: peerId,
+        name: 'Verifying peer...',
+        connection: pc,
+        route: 'direct',
+        lastActivity: Date.now(),
+        verified: false,
+        deviceId: null,
+        fingerprint: '',
+        safetyNumber: '',
+      });
+      this._clearWaitPauseTimer();
+      this.cb.onPeerJoin?.(peerId, pc);
+      this.cb.onPeersChange?.(this.getPeerList());
+      this._refreshRoutes();
+    }, { replay: true });
+
+    this.room.onPeerLeave(({ peerId }) => {
+      this.peers.delete(peerId);
+      this.cb.onPeerLeave?.(peerId, 'Peer left');
+      this.cb.onPeersChange?.(this.getPeerList());
+      if (this.peers.size === 0 && !this.paused) this._startWaitPauseTimer();
+    });
+
+    this._routeTimer = setInterval(() => this._refreshRoutes(), 2500);
+    return { mode: 'wifi-p2p', room: this.room };
+  }
+
+  async _refreshRoutes() {
+    if (!this.room || this.peers.size === 0) return;
+    let changed = false;
+    const peerMap = this.room.getPeers();
+    for (const [peerId, entry] of this.peers.entries()) {
+      const raw = peerMap[peerId];
+      const pc = raw?.connection || (raw instanceof RTCPeerConnection ? raw : entry.connection);
+      entry.connection = pc;
+      if (pc) {
+        const route = await inspectPeerRoute(pc);
+        if (route !== entry.route) { entry.route = route; changed = true; }
+      }
+    }
+    if (changed) this.cb.onPeersChange?.(this.getPeerList());
   }
 
   async _connectLan(code, password, seq) {
@@ -437,7 +901,7 @@ export class PeerSession {
         }),
       });
     } catch {
-      throw { code: 'lan-unreachable', message: 'Cannot reach the DirectDrop LAN server. Make sure desktop/directdrop_lan.py is running.' };
+      throw { code: 'lan-unreachable', message: 'Cannot reach the local LAN server.' };
     }
     if (seq !== this._joinSeq) return null;
 
@@ -459,7 +923,7 @@ export class PeerSession {
     }
     this.cb.onRoomReady?.();
     this._openLanEventSource(code, password, data.token, seq);
-    return { mode: 'lan-desktop' };
+    return { mode: 'lan-desktop', room: null };
   }
 
   _openLanEventSource(code, password, token, seq) {
@@ -480,14 +944,16 @@ export class PeerSession {
           this.peers.set(p.id, {
             id: p.id,
             name: 'Connecting...',
+            connection: null,
             route: 'lan',
             lastActivity: Date.now(),
             verified: false,
             deviceId: null,
             fingerprint: '',
+            safetyNumber: '',
           });
           this._clearWaitPauseTimer();
-          this.cb.onPeerJoin?.(p.id);
+          this.cb.onPeerJoin?.(p.id, null);
         }
       }
       for (const id of [...this.peers.keys()]) {
@@ -541,19 +1007,27 @@ export class PeerSession {
     const p = this.peers.get(peerId);
     if (!p) return;
     p.verified = true;
-    p.name = info.name || 'LAN Device';
+    p.name = info.name || 'Peer Device';
     p.deviceId = info.deviceId;
     p.fingerprint = info.fingerprint;
+    p.safetyNumber = info.safetyNumber || '';
     p.trusted = Boolean(info.trusted);
     p.lastActivity = Date.now();
     this.everPaired = true;
-    if (this.role === 'host') this.pairConsumed = true;
+    if (this.mode === 'lan-desktop' && this.role === 'host') this.pairConsumed = true;
     this.cb.onPeersChange?.(this.getPeerList());
   }
 
   getPeerList() { return [...this.peers.values()]; }
   getVerifiedPeers() { return [...this.peers.values()].filter((p) => p.verified); }
-  getBestRoute() { return 'lan'; }
+
+  getBestRoute() {
+    const list = this.getVerifiedPeers();
+    if (this.mode === 'lan-desktop') return 'lan';
+    if (list.some((p) => p.route === 'lan')) return 'lan';
+    if (list.some((p) => p.route === 'internet')) return 'internet';
+    return 'direct';
+  }
 
   leave(clearHostRegistry = true) {
     ++this._joinSeq;
@@ -564,13 +1038,14 @@ export class PeerSession {
 
   async _leaveInternal(clearHostRegistry = true) {
     clearTimeout(this._lanReconnectTimer); this._lanReconnectTimer = null;
+    clearInterval(this._routeTimer); this._routeTimer = null;
     clearInterval(this._qrTimer); this._qrTimer = null;
     clearInterval(this._idleTimer); this._idleTimer = null;
     this._clearWaitPauseTimer();
     this.paused = false;
 
     if (this.eventSource) { this.eventSource.close(); this.eventSource = null; }
-    if (this.code && this.lanToken) {
+    if (this.mode === 'lan-desktop' && this.code && this.lanToken) {
       const tok = this.lanToken;
       const roomCode = this.code;
       this.lanToken = null;
@@ -580,9 +1055,11 @@ export class PeerSession {
         keepalive: true,
       }).catch(() => {});
     }
+    if (this.room) { try { await this.room.leave(); } catch {} this.room = null; }
     if (clearHostRegistry && this.role === 'host') {
       this._clearHostState();
     }
+    this.sigAction = null;
     this.peers.clear();
     this.code = null;
     this.role = null;

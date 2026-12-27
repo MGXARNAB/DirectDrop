@@ -1,4 +1,3 @@
-/** DirectDrop — M3 Expressive Interruptible Spring Engine (mass = 1) */
 export const SPRINGS = Object.freeze({
   spatialFast: Object.freeze({ stiffness: 800, dampingRatio: 0.6 }),
   spatialDefault: Object.freeze({ stiffness: 380, dampingRatio: 0.8 }),

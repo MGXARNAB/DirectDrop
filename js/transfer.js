@@ -1,30 +1,43 @@
-/**
- * DirectDrop — Local LAN Streaming Transfer Engine
- * - Raw zero-copy HTTP streaming over local Wi-Fi/Ethernet (1 MiB pipe, 4 MiB TCP buffers)
- * - Targeted per-peer streaming (?to=<peerId>) for zero stalls in multi-device rooms
- * - Explicit receiver approval (Accept / Decline), exact byte-length verification, non-overwriting disk saves
- * - Native browser download manager fallback for >256 MiB files without File System Access
- */
-
 import {
-  toB64Url, randomBytes, constantTimeEqual,
-  sanitizeFilename, getDeviceRecord, isDeviceRevoked, upsertDeviceTrust,
-} from './security.js?v=3.7';
+  toB64Url, fromB64Url, randomBytes, concatBytes, constantTimeEqual, sha256Bytes, toHex,
+  signWithIdentity, verifyPeerSignature, computeDeviceId,
+  generateEphemeralKeyPair, deriveSharedBits, computeHandshakeTranscript, deriveSessionKeys,
+  encryptControlMsg, decryptControlMsg, encryptChunkFrame, decryptChunkFrame,
+  sanitizeFilename, isDeviceRevoked, getDeviceRecord, upsertDeviceTrust,
+} from './security.js?v=4.1';
 
-export const MAX_FILE_BYTES = 2 * 1024 ** 3; // 2 GiB hard cap
-const LAN_NATIVE_DL_THRESHOLD = 256 * 1024 * 1024; // >256 MiB without File System Access -> native browser download
+const FAST_CHANNEL_ID = 77;
+const FAST_CHANNEL_LABEL = 'dd-v3-e2e-pipe';
+const CHUNK_PLAIN_BYTES = 240 * 1024; // keeps encrypted frames under 256 KiB SCTP limit
+const SAFE_PLAIN_BYTES = 60 * 1024;   // fallback for 64 KiB SCTP maxMessageSize
+const HIGH_WATERMARK = 4 * 1024 * 1024;
+const LOW_WATERMARK = 1 * 1024 * 1024;
+
+function concatByteArray(arrays) {
+  let total = 0;
+  for (let i = 0; i < arrays.length; i++) total += arrays[i].byteLength;
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (let i = 0; i < arrays.length; i++) {
+    out.set(arrays[i], off);
+    off += arrays[i].byteLength;
+  }
+  return out;
+}
+export const MAX_FILE_BYTES = 2 * 1024 ** 3;
+const LAN_NATIVE_DL_THRESHOLD = 256 * 1024 * 1024; // delegate large LAN files to browser download manager to avoid RAM spikes
+
+const enc = new TextEncoder();
 
 export function formatBytes(bytes) {
   if (!Number.isFinite(bytes) || bytes < 0) return '0 B';
   if (bytes < 1024) return `${bytes} B`;
-  const units = ['B', 'KiB', 'MiB', 'GiB'];
-  let i = 0, v = bytes;
+  const units = ['KB', 'MB', 'GB', 'TB'];
+  let v = bytes, i = -1;
   do { v /= 1024; i++; } while (v >= 1024 && i < units.length - 1);
   return `${v.toFixed(v >= 100 ? 0 : 1)} ${units[i]}`;
 }
-
-export function formatSpeed(bps) { return `${formatBytes(bps)}/s`; }
-
+export const formatSpeed = (bps) => (!Number.isFinite(bps) || bps <= 0 ? '0 KB/s' : `${formatBytes(bps)}/s`);
 export function formatEta(seconds) {
   if (!Number.isFinite(seconds) || seconds <= 0) return '';
   if (seconds < 60) return `${Math.ceil(seconds)}s left`;
@@ -36,28 +49,28 @@ export class TransferEngine {
     this.session = session;
     this.identity = identity;
     this.env = env;
-    this.cb = callbacks || {};
+    this.cb = callbacks;
+    this.saveDirHandle = null;
 
+    this.channels = new Map();
     this.peerSec = new Map();
-    this.incoming = new Map();
+    this.pendingHandshake = new Map();
+    this.currentIncoming = new Map();
+
     this.activeSends = new Map();
     this.canceledQueued = new Set();
+    this.incoming = new Map();
     this.lanPendingStreams = new Map();
     this.objectUrls = new Map();
-
-    this.saveDirHandle = null;
+    this._sendChain = Promise.resolve();
     this._unsubSignal = null;
     this._unsubLan = null;
-    this._sendChain = Promise.resolve();
   }
-
-  setSaveDirectory(dirHandle) { this.saveDirHandle = dirHandle || null; }
 
   revokeTransferUrl(id) {
     const url = this.objectUrls.get(id);
     if (url) { URL.revokeObjectURL(url); this.objectUrls.delete(id); }
   }
-
   revokeAllUrls() {
     for (const url of this.objectUrls.values()) URL.revokeObjectURL(url);
     this.objectUrls.clear();
@@ -69,7 +82,7 @@ export class TransferEngine {
     const stem = dot > 0 ? safeName.slice(0, dot) : safeName;
     const ext = dot > 0 ? safeName.slice(dot) : '';
     let candidate = safeName;
-    for (let i = 1; i < 1000; i++) {
+    for (let i = 1; i <= 500; i++) {
       try {
         await this.saveDirHandle.getFileHandle(candidate, { create: false });
         candidate = `${stem} (${i})${ext}`;
@@ -77,33 +90,27 @@ export class TransferEngine {
         return candidate;
       }
     }
-    return `${stem} (${Date.now()})${ext}`;
+    return `${stem}-${Date.now()}${ext}`;
   }
 
   async _openPartWriter(safeName) {
     if (!this.saveDirHandle) return null;
     try {
       const partName = `.ddpart-${Date.now()}-${toB64Url(randomBytes(6))}.tmp`;
-      const handle = await this.saveDirHandle.getFileHandle(partName, { create: true });
-      const writer = await handle.createWritable();
-      return { partName, handle, writer, targetName: safeName };
-    } catch {
-      return null;
-    }
+      const partHandle = await this.saveDirHandle.getFileHandle(partName, { create: true });
+      const writer = await partHandle.createWritable();
+      return { partName, partHandle, writer, targetName: safeName };
+    } catch { return null; }
   }
 
   async _commitPartWriter(disk) {
-    if (!disk) return null;
+    if (!disk || !this.saveDirHandle) return null;
     await disk.writer.close();
     const finalName = await this._pickNonOverwritingName(disk.targetName);
-    if (typeof disk.handle.move === 'function') {
-      await disk.handle.move(finalName);
-      return finalName;
-    }
-    const file = await disk.handle.getFile();
     const finalHandle = await this.saveDirHandle.getFileHandle(finalName, { create: true });
-    const out = await finalHandle.createWritable();
-    await file.stream().pipeTo(out);
+    const dst = await finalHandle.createWritable();
+    const srcFile = await disk.partHandle.getFile();
+    await srcFile.stream().pipeTo(dst);
     try { await this.saveDirHandle.removeEntry(disk.partName); } catch {}
     return finalName;
   }
@@ -121,175 +128,403 @@ export class TransferEngine {
     this._unsubSignal = this.session.onSignal((peerId, msg) => {
       this._handleSignal(peerId, msg).catch(() => {});
     });
-    this._unsubLan = this.session.onLanEvent((ev, msg) => {
-      if (ev === 'stream') this._onLanStreamAvailable(msg);
-      else if (ev === 'cancel' && msg?.id) this._handleRemoteCancel(msg.id);
-    });
+    if (this.session.mode === 'lan-desktop') {
+      this._unsubLan = this.session.onLanEvent((type, msg) => {
+        if (type === 'stream') this._onLanStreamAvailable(msg);
+        if (type === 'cancel') this._handleRemoteCancel(msg.id);
+      });
+    }
   }
 
   detachRoom() {
-    if (this._unsubSignal) { this._unsubSignal(); this._unsubSignal = null; }
-    if (this._unsubLan) { this._unsubLan(); this._unsubLan = null; }
-    for (const [id, active] of this.activeSends.entries()) {
-      active.cancel(false);
-      this.cb.onTransferCanceled?.(id, 'Disconnected');
-    }
+    for (const entry of this.activeSends.values()) { try { entry.cancel(false); } catch {} }
     this.activeSends.clear();
-    for (const [, state] of this.incoming.entries()) {
-      state.canceled = true;
-      state.chunks = [];
-      if (state.abortController) state.abortController.abort();
-      if (state.disk) this._deletePartWriter(state.disk);
+    this.canceledQueued.clear();
+    for (const st of this.incoming.values()) {
+      if (st.disk) this._deletePartWriter(st.disk);
+      if (st.abortController) st.abortController.abort();
+      this.cb.onTransferError?.(st.id, 'Disconnected');
     }
     this.incoming.clear();
-    this.peerSec.clear();
     this.lanPendingStreams.clear();
+    this.currentIncoming.clear();
+    this.peerSec.clear();
+    for (const hs of this.pendingHandshake.values()) {
+      if (hs?.retryTimers) hs.retryTimers.forEach((t) => clearTimeout(t));
+    }
+    this.pendingHandshake.clear();
+    for (const ch of this.channels.values()) { try { ch.close(); } catch {} }
+    this.channels.clear();
+    if (this._unsubSignal) { this._unsubSignal(); this._unsubSignal = null; }
+    if (this._unsubLan) { this._unsubLan(); this._unsubLan = null; }
   }
 
-  registerPeer(peerId) {
-    this.session.sendSignal(peerId, {
-      t: 'lan-hello',
-      deviceId: this.identity.deviceId,
-      fingerprint: this.identity.fingerprint,
-      deviceName: this.env.deviceName,
-      role: this.session.role,
-    }).catch(() => {});
+  registerPeer(peerId, pc) {
+    if (this.session.mode === 'lan-desktop') {
+      this.session.sendSignal(peerId, {
+        t: 'lan-hello',
+        deviceId: this.identity.deviceId,
+        fingerprint: this.identity.fingerprint,
+        deviceName: this.env.deviceName,
+        role: this.session.role,
+      }).catch(() => {});
+      return;
+    }
+
+    if (pc && !this.channels.has(peerId)) {
+      try {
+        const ch = pc.createDataChannel(FAST_CHANNEL_LABEL, { negotiated: true, id: FAST_CHANNEL_ID, ordered: true });
+        ch.binaryType = 'arraybuffer';
+        ch.bufferedAmountLowThreshold = LOW_WATERMARK;
+        ch.onmessage = (ev) => {
+          this.session.touchPeer(peerId);
+          this._onWebRtcBinaryFrame(peerId, ev.data);
+        };
+        ch.onclose = () => this.channels.delete(peerId);
+        ch.onerror = () => {};
+        this.channels.set(peerId, ch);
+      } catch {}
+    }
+
+    if (this.session.role === 'joiner') {
+      this._startJoinerHandshake(peerId).catch(() => {});
+    }
   }
 
   unregisterPeer(peerId) {
+    const ch = this.channels.get(peerId);
+    if (ch) { try { ch.close(); } catch {} this.channels.delete(peerId); }
     this.peerSec.delete(peerId);
-    for (const [id, active] of [...this.activeSends.entries()]) {
-      if (active.peerId === peerId) {
-        active.cancel(false);
+    const _hs = this.pendingHandshake.get(peerId);
+    if (_hs?.retryTimers) _hs.retryTimers.forEach((t) => clearTimeout(t));
+    this.pendingHandshake.delete(peerId);
+    this.currentIncoming.delete(peerId);
+    for (const [id, entry] of [...this.activeSends.entries()]) {
+      if (entry.peerId === peerId) {
+        try { entry.cancel(false); } catch {}
         this.activeSends.delete(id);
         this.cb.onTransferError?.(id, 'Peer disconnected');
       }
     }
-    for (const [id, state] of [...this.incoming.entries()]) {
-      if (state.peerId === peerId) {
-        state.canceled = true;
-        state.chunks = [];
-        if (state.abortController) state.abortController.abort();
-        if (state.disk) this._deletePartWriter(state.disk);
+    for (const [id, st] of [...this.incoming.entries()]) {
+      if (st.peerId === peerId) {
+        if (st.disk) this._deletePartWriter(st.disk);
+        if (st.abortController) st.abortController.abort();
         this.incoming.delete(id);
-        this.cb.onTransferError?.(id, 'Peer disconnected — partial data deleted');
+        this.cb.onTransferError?.(id, 'Peer disconnected');
       }
     }
+  }
+
+  async _startJoinerHandshake(peerId) {
+    const eph = await generateEphemeralKeyPair('X25519');
+    const ephFallback = eph.alg === 'X25519' ? await generateEphemeralKeyPair('ECDH-P256') : null;
+    const jNonce = randomBytes(32);
+    const payload = {
+      t: 'hs-init',
+      v: 3,
+      kexAlg: eph.alg,
+      idAlg: this.identity.alg,
+      devicePub: this.identity.pubB64,
+      ephPub: eph.pubB64,
+      ...(ephFallback ? { ecdhPub: ephFallback.pubB64 } : {}),
+      nonce: toB64Url(jNonce),
+      qrNonce: this.session.qrNonce || '',
+      deviceName: this.env.deviceName,
+    };
+    const retryTimers = [2500, 6000].map((delay) => setTimeout(() => {
+      if (this.pendingHandshake.has(peerId) && !this.peerSec.has(peerId)) {
+        this.session.sendSignal(peerId, payload).catch(() => {});
+      }
+    }, delay));
+    this.pendingHandshake.set(peerId, { role: 'joiner', eph, ephFallback, jNonce, retryTimers });
+    await this.session.sendSignal(peerId, payload);
   }
 
   async _handleSignal(peerId, msg) {
     if (!msg || typeof msg !== 'object') return;
 
-    if (msg.t === 'lan-hello') {
-      const remoteDevId = String(msg.deviceId || '');
-      if (remoteDevId && constantTimeEqual(remoteDevId, this.identity.deviceId)) {
-        await this.session.sendSignal(peerId, {
-          t: 'hs-reject',
-          code: 'self-join-forbidden',
-          message: "You can't join your own room on this device.",
-        }).catch(() => {});
-        this.session.disconnectPeer(peerId, "You can't join your own room on this device.");
-        return;
-      }
-      if (remoteDevId && await isDeviceRevoked(remoteDevId)) {
-        await this.session.sendSignal(peerId, {
-          t: 'hs-reject',
-          code: 'device-revoked',
-          message: 'This device was revoked.',
-        }).catch(() => {});
-        this.session.disconnectPeer(peerId, 'Revoked device rejected');
-        return;
-      }
-      const already = this.peerSec.get(peerId);
-      const remoteName = String(msg.deviceName || 'LAN Device').replace(/[\x00-\x1f]/g, '').slice(0, 48);
-      const remoteFp = String(msg.fingerprint || 'LOCAL').slice(0, 24);
-      const existingTrust = remoteDevId ? await getDeviceRecord(remoteDevId) : null;
-      if (remoteDevId) {
-        await upsertDeviceTrust({
+    if (this.session.mode === 'lan-desktop') {
+      if (msg.t === 'lan-hello') {
+        const remoteDevId = String(msg.deviceId || '');
+        if (remoteDevId && constantTimeEqual(remoteDevId, this.identity.deviceId)) {
+          await this.session.sendSignal(peerId, {
+            t: 'hs-reject',
+            code: 'self-join-forbidden',
+            message: "You can't join your own room on this device.",
+          }).catch(() => {});
+          this.session.disconnectPeer(peerId, "You can't join your own room on this device.");
+          return;
+        }
+        if (remoteDevId && await isDeviceRevoked(remoteDevId)) {
+          await this.session.sendSignal(peerId, {
+            t: 'hs-reject',
+            code: 'device-revoked',
+            message: 'This device was revoked.',
+          }).catch(() => {});
+          this.session.disconnectPeer(peerId, 'Revoked device rejected');
+          return;
+        }
+        const already = this.peerSec.get(peerId);
+        const remoteName = String(msg.deviceName || 'LAN Device').replace(/[\x00-\x1f]/g, '').slice(0, 48);
+        const remoteFp = String(msg.fingerprint || 'LOCAL').slice(0, 24);
+        const existingTrust = remoteDevId ? await getDeviceRecord(remoteDevId) : null;
+        if (remoteDevId) {
+          await upsertDeviceTrust({
+            deviceId: remoteDevId,
+            fingerprint: remoteFp,
+            name: remoteName,
+            alg: 'LAN-DeviceID',
+            trusted: Boolean(existingTrust?.trusted),
+            revoked: false,
+          }).catch(() => {});
+        }
+        const peerInfo = {
+          mode: 'lan',
+          ready: true,
           deviceId: remoteDevId,
           fingerprint: remoteFp,
           name: remoteName,
-          alg: 'LAN-DeviceID',
+          safetyNumber: '',
           trusted: Boolean(existingTrust?.trusted),
-          revoked: false,
-        }).catch(() => {});
+        };
+        this.peerSec.set(peerId, peerInfo);
+        this.session.markPeerVerified(peerId, peerInfo);
+        if (!already) {
+          // Reply so a reloaded host also marks this peer ready
+          await this.session.sendSignal(peerId, {
+            t: 'lan-hello',
+            deviceId: this.identity.deviceId,
+            fingerprint: this.identity.fingerprint,
+            deviceName: this.env.deviceName,
+            role: this.session.role,
+          }).catch(() => {});
+          this.cb.onPeerAuthenticated?.(peerId, peerInfo);
+        }
+        return;
       }
-      const peerInfo = {
-        ready: true,
-        deviceId: remoteDevId,
-        fingerprint: remoteFp,
-        name: remoteName,
-        trusted: Boolean(existingTrust?.trusted),
-      };
-      this.peerSec.set(peerId, peerInfo);
-      this.session.markPeerVerified(peerId, peerInfo);
-      if (!already) {
-        await this.session.sendSignal(peerId, {
-          t: 'lan-hello',
-          deviceId: this.identity.deviceId,
-          fingerprint: this.identity.fingerprint,
-          deviceName: this.env.deviceName,
-          role: this.session.role,
-        }).catch(() => {});
-        this.cb.onPeerAuthenticated?.(peerId, peerInfo);
+
+      if (msg.t === 'hs-reject') {
+        this.peerSec.delete(peerId);
+        this.cb.onAuthError?.({ code: msg.code || 'handshake-failed', message: msg.message || 'Pairing rejected.' });
+        return;
+      }
+
+      if (msg.t === 'lan-ctrl') {
+        const peer = this.peerSec.get(peerId);
+        if (!peer || !peer.ready) return;
+        await this._handleControlMessage(peerId, msg.payload);
+        return;
       }
       return;
     }
 
+    if (msg.t === 'hs-init' && this.session.role === 'host') {
+      const pairCheck = this.session.validatePairingAttempt(msg.qrNonce || '');
+      if (!pairCheck.ok) {
+        await this.session.sendSignal(peerId, { t: 'hs-reject', code: pairCheck.code, message: pairCheck.message }).catch(() => {});
+        this.session.disconnectPeer(peerId, pairCheck.message);
+        return;
+      }
+      const jPubRaw = fromB64Url(msg.devicePub);
+      const { deviceId: jDeviceId, fingerprint: jFp } = await computeDeviceId(jPubRaw);
+      if (constantTimeEqual(jDeviceId, this.identity.deviceId)) {
+        await this.session.sendSignal(peerId, { t: 'hs-reject', code: 'self-join-forbidden', message: "You can't join your own room on this device." }).catch(() => {});
+        this.session.disconnectPeer(peerId, "You can't join your own room on this device.");
+        return;
+      }
+      if (await isDeviceRevoked(jDeviceId)) {
+        await this.session.sendSignal(peerId, { t: 'hs-reject', code: 'device-revoked', message: 'This device was revoked by the host.' }).catch(() => {});
+        this.session.disconnectPeer(peerId, 'Revoked device rejected');
+        return;
+      }
+      const requestedAlg = msg.kexAlg === 'X25519' ? 'X25519' : 'ECDH-P256';
+      let hEph = await generateEphemeralKeyPair(requestedAlg);
+      let jEphRaw = fromB64Url(msg.ephPub);
+      if (hEph.alg !== requestedAlg) {
+        if (hEph.alg === 'ECDH-P256' && msg.ecdhPub) {
+          jEphRaw = fromB64Url(msg.ecdhPub);
+        } else {
+          await this.session.sendSignal(peerId, { t: 'hs-reject', code: 'kex-unsupported', message: 'Key exchange mismatch.' }).catch(() => {});
+          return;
+        }
+      }
+      const hNonce = randomBytes(32);
+      const jNonce = fromB64Url(msg.nonce);
+      const transcript = await computeHandshakeTranscript({
+        roomCode: this.session.code,
+        hostPubRaw: this.identity.pubRaw,
+        hostEphRaw: hEph.pubRaw,
+        hostNonce: hNonce,
+        joinerPubRaw: jPubRaw,
+        joinerEphRaw: jEphRaw,
+        joinerNonce: jNonce,
+        qrNonce: msg.qrNonce || '',
+        passphrase: this.session.passphrase,
+      });
+      const hostSig = await signWithIdentity(this.identity, transcript);
+      this.pendingHandshake.set(peerId, {
+        role: 'host', hEph, hNonce, jPubRaw, jPubB64: msg.devicePub, jIdAlg: msg.idAlg,
+        jDeviceId, jFp, jName: String(msg.deviceName || 'Peer Device').replace(/[\x00-\x1f]/g, '').slice(0, 48),
+        jEphRaw, transcript,
+      });
+      await this.session.sendSignal(peerId, {
+        t: 'hs-resp', v: 3, kexAlg: hEph.alg, idAlg: this.identity.alg,
+        devicePub: this.identity.pubB64, ephPub: hEph.pubB64,
+        nonce: toB64Url(hNonce), sig: toB64Url(hostSig), deviceName: this.env.deviceName,
+      });
+      return;
+    }
+
+    if (msg.t === 'hs-resp' && this.session.role === 'joiner') {
+      const hs = this.pendingHandshake.get(peerId);
+      if (!hs || hs.role !== 'joiner') return;
+      if (hs.retryTimers) hs.retryTimers.forEach((t) => clearTimeout(t));
+      const hPubRaw = fromB64Url(msg.devicePub);
+      const { deviceId: hDeviceId, fingerprint: hFp } = await computeDeviceId(hPubRaw);
+      if (constantTimeEqual(hDeviceId, this.identity.deviceId)) {
+        this.pendingHandshake.delete(peerId);
+        this.cb.onAuthError?.({ code: 'self-join-forbidden', message: "You can't join your own room on this device." });
+        return;
+      }
+      if (await isDeviceRevoked(hDeviceId)) {
+        this.pendingHandshake.delete(peerId);
+        this.cb.onAuthError?.({ code: 'device-revoked', message: 'Host device is in your revoked list.' });
+        return;
+      }
+      const chosenEph = (msg.kexAlg === 'ECDH-P256' && hs.eph.alg !== 'ECDH-P256' && hs.ephFallback) ? hs.ephFallback : hs.eph;
+      const hEphRaw = fromB64Url(msg.ephPub);
+      const hNonce = fromB64Url(msg.nonce);
+      const hSig = fromB64Url(msg.sig);
+      const transcript = await computeHandshakeTranscript({
+        roomCode: this.session.code,
+        hostPubRaw: hPubRaw, hostEphRaw: hEphRaw, hostNonce: hNonce,
+        joinerPubRaw: this.identity.pubRaw, joinerEphRaw: chosenEph.pubRaw, joinerNonce: hs.jNonce,
+        qrNonce: this.session.qrNonce || '', passphrase: this.session.passphrase,
+      });
+      const validHost = await verifyPeerSignature(msg.idAlg, hPubRaw, hSig, transcript);
+      if (!validHost) {
+        this.pendingHandshake.delete(peerId);
+        this.cb.onAuthError?.({ code: 'impersonation-detected', message: 'Host signature verification failed.' });
+        return;
+      }
+      const shared = await deriveSharedBits(chosenEph.alg, chosenEph.privateKey, hEphRaw);
+      const secState = await deriveSessionKeys(shared, transcript, 'joiner');
+      const joinerProveMsg = await sha256Bytes(concatBytes(enc.encode('DirectDrop-Joiner-v3|'), transcript));
+      const joinerSig = await signWithIdentity(this.identity, joinerProveMsg);
+      const existingTrust = await getDeviceRecord(hDeviceId);
+      const hostName = String(msg.deviceName || 'Host Device').replace(/[\x00-\x1f]/g, '').slice(0, 48);
+      await upsertDeviceTrust({
+        deviceId: hDeviceId, fingerprint: hFp, name: hostName, pubB64: msg.devicePub, alg: msg.idAlg,
+        trusted: Boolean(existingTrust?.trusted), revoked: false,
+      });
+      this.peerSec.set(peerId, {
+        mode: 'e2e', ...secState, ready: false, deviceId: hDeviceId, fingerprint: hFp,
+        name: hostName, trusted: Boolean(existingTrust?.trusted),
+      });
+      this.pendingHandshake.delete(peerId);
+      await this.session.sendSignal(peerId, { t: 'hs-fin', sig: toB64Url(joinerSig) });
+      return;
+    }
+
+    if (msg.t === 'hs-fin' && this.session.role === 'host') {
+      const hs = this.pendingHandshake.get(peerId);
+      if (!hs || hs.role !== 'host') return;
+      this.pendingHandshake.delete(peerId);
+      const joinerProveMsg = await sha256Bytes(concatBytes(enc.encode('DirectDrop-Joiner-v3|'), hs.transcript));
+      const validJoiner = await verifyPeerSignature(hs.jIdAlg, hs.jPubRaw, fromB64Url(msg.sig), joinerProveMsg);
+      if (!validJoiner) {
+        this.session.recordFailedPairing();
+        await this.session.sendSignal(peerId, { t: 'hs-reject', code: 'impersonation-detected', message: 'Device identity proof failed.' }).catch(() => {});
+        this.session.disconnectPeer(peerId, 'Invalid peer signature');
+        return;
+      }
+      const shared = await deriveSharedBits(hs.hEph.alg, hs.hEph.privateKey, hs.jEphRaw);
+      const secState = await deriveSessionKeys(shared, hs.transcript, 'host');
+      this.session.consumePairingCode();
+      const existingTrust = await getDeviceRecord(hs.jDeviceId);
+      await upsertDeviceTrust({
+        deviceId: hs.jDeviceId, fingerprint: hs.jFp, name: hs.jName, pubB64: hs.jPubB64, alg: hs.jIdAlg,
+        trusted: Boolean(existingTrust?.trusted), revoked: false,
+      });
+      const peerInfo = {
+        mode: 'e2e', ...secState, ready: true, deviceId: hs.jDeviceId, fingerprint: hs.jFp,
+        name: hs.jName, trusted: Boolean(existingTrust?.trusted),
+      };
+      this.peerSec.set(peerId, peerInfo);
+      this.session.markPeerVerified(peerId, peerInfo);
+      const okEnv = await encryptControlMsg(peerInfo, { t: 'hs-ok' });
+      await this.session.sendSignal(peerId, okEnv);
+      this.cb.onPeerAuthenticated?.(peerId, peerInfo);
+      return;
+    }
+
     if (msg.t === 'hs-reject') {
+      const _r = this.pendingHandshake.get(peerId);
+      if (_r?.retryTimers) _r.retryTimers.forEach((t) => clearTimeout(t));
+      this.pendingHandshake.delete(peerId);
       this.peerSec.delete(peerId);
       this.cb.onAuthError?.({ code: msg.code || 'handshake-failed', message: msg.message || 'Pairing rejected.' });
       return;
     }
 
-    if (msg.t === 'lan-ctrl') {
-      const peer = this.peerSec.get(peerId);
-      if (!peer || !peer.ready) return;
-      await this._handleControlMessage(peerId, msg.payload);
+    if (msg.t === 'enc-ctrl') {
+      const sec = this.peerSec.get(peerId);
+      if (!sec || sec.mode !== 'e2e') return;
+      let ctrl;
+      try { ctrl = await decryptControlMsg(sec, msg); }
+      catch {
+        this.cb.onAuthError?.({ code: 'tamper-detected', message: 'Tampered or replayed control message rejected.' });
+        return;
+      }
+      if (ctrl.t === 'hs-ok' && !sec.ready) {
+        sec.ready = true;
+        this.session.markPeerVerified(peerId, sec);
+        this.cb.onPeerAuthenticated?.(peerId, sec);
+        return;
+      }
+      if (!sec.ready) return;
+      await this._handleControlMessage(peerId, ctrl);
     }
   }
 
   async _sendControl(peerId, obj) {
-    const peer = this.peerSec.get(peerId);
-    if (!peer || !peer.ready) throw new Error('Peer not connected');
-    await this.session.sendSignal(peerId, { t: 'lan-ctrl', payload: obj });
+    const sec = this.peerSec.get(peerId);
+    if (!sec || !sec.ready) throw new Error('Peer not connected');
+    if (sec.mode === 'lan') {
+      await this.session.sendSignal(peerId, { t: 'lan-ctrl', payload: obj });
+      return;
+    }
+    const env = await encryptControlMsg(sec, obj);
+    await this.session.sendSignal(peerId, env);
   }
 
-  // --- Outgoing File Transfers ---
   sendFiles(files) {
     const list = [...files].filter((f) => f && Number.isFinite(f.size) && f.size >= 0);
     if (!list.length) return Promise.resolve();
 
-    const verifiedPeers = this.session.getVerifiedPeers();
-    const targetPeers = verifiedPeers.length ? verifiedPeers : [null];
-    const multiPeer = targetPeers.length > 1;
     const jobs = [];
-
     for (const file of list) {
+      const id = toB64Url(randomBytes(12));
       const cleanName = sanitizeFilename(file.name);
-      for (const peer of targetPeers) {
-        const id = toB64Url(randomBytes(12));
-        const displayName = multiPeer && peer ? `${cleanName} -> ${peer.name}` : cleanName;
-        if (file.size > MAX_FILE_BYTES) {
-          this.cb.onTransferStart?.({ id, name: displayName, size: file.size, direction: 'send', statusText: 'Rejected' });
-          this.cb.onTransferError?.(id, `Exceeds ${formatBytes(MAX_FILE_BYTES)} size limit`);
-          continue;
-        }
-        this.cb.onTransferStart?.({ id, name: displayName, size: file.size, direction: 'send', statusText: 'Waiting for receiver' });
-        jobs.push({ id, file, cleanName, peerId: peer?.id || null });
+      if (file.size > MAX_FILE_BYTES) {
+        this.cb.onTransferStart?.({ id, name: cleanName, size: file.size, direction: 'send', statusText: 'Rejected' });
+        this.cb.onTransferError?.(id, `Exceeds ${formatBytes(MAX_FILE_BYTES)} size limit`);
+        continue;
       }
+      this.cb.onTransferStart?.({ id, name: cleanName, size: file.size, direction: 'send', statusText: 'Waiting for receiver' });
+      jobs.push({ id, file, cleanName });
     }
 
     const run = this._sendChain.then(async () => {
-      for (const job of jobs) {
-        if (this.canceledQueued.delete(job.id)) continue;
-        const currentPeers = this.session.getVerifiedPeers();
-        const target = job.peerId ? currentPeers.find((p) => p.id === job.peerId) : currentPeers[0];
-        if (!target) {
-          this.cb.onTransferError?.(job.id, 'No peer connected');
+      for (const { id, file, cleanName } of jobs) {
+        if (this.canceledQueued.delete(id)) continue;
+        const verifiedPeers = this.session.getVerifiedPeers();
+        if (!verifiedPeers.length) {
+          this.cb.onTransferError?.(id, 'No peer connected');
           continue;
         }
-        await this._sendSingleFile(job.id, job.file, job.cleanName, target);
+        await this._sendSingleFile(id, file, cleanName, verifiedPeers[0]);
       }
     });
     this._sendChain = run.catch(() => {});
@@ -303,6 +538,13 @@ export class TransferEngine {
       this.cb.onTransferError?.(id, 'Peer not ready');
       return;
     }
+
+    const isLan = sec.mode === 'lan';
+    const chunkSize = isLan
+      ? 1024 * 1024
+      : Math.min(CHUNK_PLAIN_BYTES, peer.connection?.sctp?.maxMessageSize ? Math.max(16384, peer.connection.sctp.maxMessageSize - 1024) : SAFE_PLAIN_BYTES);
+    const totalChunks = file.size === 0 ? 1 : Math.ceil(file.size / chunkSize);
+    const transferSalt = isLan ? null : randomBytes(4);
 
     let canceled = false;
     let approvalResolver = null;
@@ -324,6 +566,9 @@ export class TransferEngine {
         id,
         name: cleanName,
         size: file.size,
+        totalChunks,
+        mode: isLan ? 'lan-raw' : 'e2e-v3',
+        hashMode: isLan ? 'none' : 'sha256-root',
       });
 
       const accepted = await Promise.race([
@@ -340,10 +585,27 @@ export class TransferEngine {
       const startedAt = performance.now();
       this.cb.onSendAccepted?.(id);
 
-      await this._streamRawLan(id, peerId, file, cleanName, startedAt);
-      if (canceled) return;
-      this.activeSends.delete(id);
-      this.cb.onTransferDone?.(id, { elapsedMs: performance.now() - startedAt, size: file.size });
+      if (isLan) {
+        await this._streamRawLan(id, peerId, file, cleanName, startedAt);
+        if (canceled) return;
+        this.activeSends.delete(id);
+        this.cb.onTransferDone?.(id, { elapsedMs: performance.now() - startedAt, size: file.size, verifiedHash: '' });
+      } else {
+        const ch = await this._waitForChannel(peerId, 4000);
+        if (!ch) throw new Error('Direct data channel unavailable');
+        const rootHash = await this._streamPipelinedWebRTC(id, peerId, file, ch, sec.sendKey, transferSalt, chunkSize, totalChunks, startedAt, () => canceled);
+        if (canceled) return;
+        await this._sendControl(peerId, {
+          t: 'done',
+          id,
+          totalChunks,
+          totalBytes: file.size,
+          sha256: rootHash,
+          hashMode: 'sha256-root',
+        });
+        this.activeSends.delete(id);
+        this.cb.onTransferDone?.(id, { elapsedMs: performance.now() - startedAt, size: file.size, verifiedHash: rootHash.slice(0, 12) });
+      }
     } catch (err) {
       this.activeSends.delete(id);
       if (!canceled) this.cb.onTransferError?.(id, err?.message || 'Transfer interrupted');
@@ -383,6 +645,7 @@ export class TransferEngine {
         }
         if (now - lastUi >= 60 || e.loaded >= e.total) {
           lastUi = now;
+          // Cap at 99% until the server confirms the receiver flushed the final chunk
           const capped = e.total > 0 && e.loaded >= e.total ? Math.max(0, e.total - 1) : e.loaded;
           this._emitProgress(id, capped, e.total, startedAt, e.loaded >= e.total);
         }
@@ -398,7 +661,72 @@ export class TransferEngine {
     });
   }
 
-  // --- Incoming File Transfers ---
+  async _streamPipelinedWebRTC(id, peerId, file, ch, sendKey, salt4, chunkSize, totalChunks, startedAt, isCanceled) {
+    const batchSize = this.env.isDesktop ? 6 : 4;
+    const chunkDigests = new Array(totalChunks);
+    let seq = 0, sentBytes = 0, lastUiTs = 0, lastTouchTs = 0;
+
+    while (seq < totalChunks) {
+      if (isCanceled()) return '';
+      if (ch.readyState !== 'open') throw new Error('Peer disconnected');
+
+      const batchEnd = Math.min(seq + batchSize, totalChunks);
+      const batchPromises = [];
+
+        for (let s = seq; s < batchEnd; s++) {
+        const start = s * chunkSize;
+        const end = Math.min(start + chunkSize, file.size);
+        const isFinal = s === totalChunks - 1;
+        batchPromises.push(
+          (async () => {
+            const plain = file.size === 0 ? new Uint8Array(0) : new Uint8Array(await file.slice(start, end).arrayBuffer());
+            const [frame, digest] = await Promise.all([
+              encryptChunkFrame(sendKey, id, salt4, s, totalChunks, isFinal, plain),
+              sha256Bytes(plain),
+            ]);
+            return { s, frame, digest, plainLen: plain.byteLength };
+          })()
+        );
+      }
+
+      const results = await Promise.all(batchPromises);
+      if (isCanceled()) return '';
+
+        for (const item of results) {
+        if (isCanceled()) return '';
+        if (ch.readyState !== 'open') throw new Error('Peer disconnected');
+        if (ch.bufferedAmount >= HIGH_WATERMARK) {
+          await this._waitBufferedLow(ch);
+          if (isCanceled()) return '';
+        }
+        if (ch.readyState !== 'open') throw new Error('Peer disconnected');
+        ch.send(item.frame);
+        chunkDigests[item.s] = item.digest;
+        sentBytes += item.plainLen;
+      }
+
+      seq = batchEnd;
+      const now = performance.now();
+      if (now - lastTouchTs >= 5000) {
+        lastTouchTs = now;
+        this.session.touchPeer(peerId);
+      }
+      if (now - lastUiTs >= 60 || seq === totalChunks) {
+        lastUiTs = now;
+        // Report bytes drained from SCTP buffer rather than queued bytes
+        const wireBytes = file.size === 0 ? 0 : Math.max(0, Math.min(file.size - 1, sentBytes - ch.bufferedAmount));
+        this._emitProgress(id, wireBytes, file.size, startedAt, seq === totalChunks && ch.bufferedAmount > 0);
+      }
+    }
+
+    // Drain SCTP buffer with macrotask yields to avoid blocking the UI thread
+    await this._waitChannelDrain(ch, id, peerId, file.size, startedAt, isCanceled);
+    if (isCanceled()) return '';
+
+    // Concat chunk digests via array loop (avoids spread call-stack overflow on large files)
+    return toHex(await sha256Bytes(concatByteArray(chunkDigests)));
+  }
+
   async _handleControlMessage(peerId, msg) {
     const peer = this.peerSec.get(peerId);
     if (!peer || !msg) return;
@@ -407,6 +735,7 @@ export class TransferEngine {
       const id = String(msg.id || '');
       const cleanName = sanitizeFilename(msg.name);
       const size = Math.max(0, Number(msg.size) || 0);
+      const totalChunks = Math.max(1, Number(msg.totalChunks) || 1);
       if (!id || size > MAX_FILE_BYTES) {
         await this._sendControl(peerId, { t: 'decline', id }).catch(() => {});
         return;
@@ -415,16 +744,24 @@ export class TransferEngine {
       const state = {
         id,
         peerId,
+        mode: msg.mode === 'lan-raw' ? 'lan-raw' : 'e2e-v3',
         name: cleanName,
         size,
+        totalChunks,
         accepted: false,
         canceled: false,
+        nextFrameSeq: 0,
+        completedSeq: 0,
         receivedBytes: 0,
+        sawFinalChunk: false,
         chunks: [],
+        chunkDigests: new Array(totalChunks),
+        commitChain: Promise.resolve(),
         disk: null,
         abortController: null,
         startedAt: 0,
         lastUiTs: 0,
+        doneMsg: null,
       };
       this.incoming.set(id, state);
 
@@ -449,6 +786,14 @@ export class TransferEngine {
     }
     if (msg.t === 'cancel') {
       this._handleRemoteCancel(msg.id);
+      return;
+    }
+    if (msg.t === 'done') {
+      const state = this.incoming.get(msg.id);
+      if (!state || state.canceled || !state.accepted) return;
+      state.doneMsg = msg;
+      await state.commitChain;
+      await this._tryCompleteWebRtc(state);
     }
   }
 
@@ -460,13 +805,18 @@ export class TransferEngine {
     if (this.saveDirHandle) {
       state.disk = await this._openPartWriter(state.name);
     }
+    if (state.mode === 'e2e-v3') {
+      this.currentIncoming.set(state.peerId, id);
+    }
     this.cb.onTransferAccepted?.(id);
     await this._sendControl(state.peerId, { t: 'accept', id });
 
-    const pendingLan = this.lanPendingStreams.get(id);
-    if (pendingLan) {
-      this.lanPendingStreams.delete(id);
-      this._drainRawLanStream(state, pendingLan.url);
+    if (state.mode === 'lan-raw') {
+      const pendingLan = this.lanPendingStreams.get(id);
+      if (pendingLan) {
+        this.lanPendingStreams.delete(id);
+        this._drainRawLanStream(state, pendingLan.url);
+      }
     }
   }
 
@@ -505,6 +855,7 @@ export class TransferEngine {
         savedToDisk: true,
         nativeDownload: true,
         filename: state.name,
+        verifiedHash: '',
       });
       return;
     }
@@ -550,6 +901,7 @@ export class TransferEngine {
           size: state.size,
           savedToDisk: true,
           filename: finalName || state.name,
+          verifiedHash: '',
         });
       } else {
         const blob = new Blob(state.chunks, { type: 'application/octet-stream' });
@@ -563,6 +915,7 @@ export class TransferEngine {
           savedToDisk: false,
           downloadUrl: dlUrl,
           filename: state.name,
+          verifiedHash: '',
         });
       }
     } catch (err) {
@@ -572,12 +925,116 @@ export class TransferEngine {
     }
   }
 
+  _onWebRtcBinaryFrame(peerId, data) {
+    const tid = this.currentIncoming.get(peerId);
+    if (!tid) return;
+    const state = this.incoming.get(tid);
+    const sec = this.peerSec.get(peerId);
+    if (!state || !sec || sec.mode !== 'e2e' || !state.accepted || state.canceled) return;
+
+    // Capture expected sequence order synchronously before async decryption
+    const expectedSeq = state.nextFrameSeq++;
+    const decryptJob = (async () => {
+      try {
+        const { isFinal, plaintext } = await decryptChunkFrame(sec.recvKey, state.id, expectedSeq, state.totalChunks, data);
+        const digest = await sha256Bytes(plaintext);
+        return { ok: true, expectedSeq, isFinal, plaintext, digest };
+      } catch (err) {
+        return { ok: false, err };
+      }
+    })();
+
+    state.commitChain = state.commitChain.then(async () => {
+      if (state.canceled) return;
+      try {
+        const res = await decryptJob;
+        if (!res.ok) throw res.err;
+        const { expectedSeq: seq, isFinal, plaintext, digest } = res;
+        if (state.canceled) return;
+        if (state.receivedBytes + plaintext.byteLength > state.size) {
+          throw new Error('Oversized transfer data rejected');
+        }
+        state.completedSeq++;
+        state.receivedBytes += plaintext.byteLength;
+        state.chunkDigests[seq] = digest;
+        if (isFinal) state.sawFinalChunk = true;
+
+        if (state.disk) {
+          await state.disk.writer.write(plaintext);
+        } else {
+          state.chunks.push(plaintext);
+        }
+
+        const now = performance.now();
+        if (now - state.lastUiTs >= 60 || state.receivedBytes >= state.size) {
+          state.lastUiTs = now;
+          this._emitProgress(state.id, state.receivedBytes, state.size, state.startedAt);
+        }
+
+        if (state.completedSeq === state.totalChunks && state.doneMsg) {
+          await this._tryCompleteWebRtc(state);
+        }
+      } catch (err) {
+        if (!state.canceled) {
+          await this._failIncoming(state, err?.message || 'Tampered or reordered chunk rejected');
+        }
+      }
+    });
+  }
+
+  async _tryCompleteWebRtc(state) {
+    if (!state.doneMsg || state.completedSeq < state.totalChunks) return;
+    if (this.incoming.get(state.id) !== state) return;
+
+    if (!state.sawFinalChunk || state.completedSeq !== state.doneMsg.totalChunks || state.receivedBytes !== state.doneMsg.totalBytes) {
+      await this._failIncoming(state, 'Truncated transfer rejected');
+      return;
+    }
+
+    const actualRoot = toHex(await sha256Bytes(concatByteArray(state.chunkDigests)));
+    if (!constantTimeEqual(actualRoot, String(state.doneMsg.sha256 || ''))) {
+      await this._failIncoming(state, 'SHA-256 verification failed — corrupt file deleted');
+      return;
+    }
+
+    this.incoming.delete(state.id);
+    if (this.currentIncoming.get(state.peerId) === state.id) {
+      this.currentIncoming.delete(state.peerId);
+    }
+
+    if (state.disk) {
+      const finalName = await this._commitPartWriter(state.disk);
+      this.cb.onTransferDone?.(state.id, {
+        elapsedMs: performance.now() - state.startedAt,
+        size: state.size,
+        savedToDisk: true,
+        filename: finalName || state.name,
+        verifiedHash: actualRoot.slice(0, 12),
+      });
+    } else {
+      const blob = new Blob(state.chunks, { type: 'application/octet-stream' });
+      state.chunks = [];
+      this.revokeTransferUrl(state.id);
+      const url = URL.createObjectURL(blob);
+      this.objectUrls.set(state.id, url);
+      this.cb.onTransferDone?.(state.id, {
+        elapsedMs: performance.now() - state.startedAt,
+        size: state.size,
+        savedToDisk: false,
+        downloadUrl: url,
+        filename: state.name,
+        verifiedHash: actualRoot.slice(0, 12),
+      });
+    }
+  }
+
   async _failIncoming(state, reason) {
     state.canceled = true;
     state.chunks = [];
     if (state.abortController) state.abortController.abort();
     if (state.disk) await this._deletePartWriter(state.disk);
     this.incoming.delete(state.id);
+    if (this.currentIncoming.get(state.peerId) === state.id) this.currentIncoming.delete(state.peerId);
     this.cb.onTransferError?.(state.id, reason);
   }
 
@@ -596,9 +1053,11 @@ export class TransferEngine {
       if (incoming.disk) this._deletePartWriter(incoming.disk);
       if (incoming.abortController) incoming.abortController.abort();
       this._sendControl(incoming.peerId, { t: 'cancel', id }).catch(() => {});
-      fetch(`/api/lan/cancel?room=${encodeURIComponent(this.session.code)}&id=${encodeURIComponent(id)}`, {
-        method: 'POST', headers: { 'X-Room-Token': this.session.lanToken || '' },
-      }).catch(() => {});
+      if (this.session.mode === 'lan-desktop') {
+        fetch(`/api/lan/cancel?room=${encodeURIComponent(this.session.code)}&id=${encodeURIComponent(id)}`, {
+          method: 'POST', headers: { 'X-Room-Token': this.session.lanToken || '' },
+        }).catch(() => {});
+      }
       this.incoming.delete(id);
       this.lanPendingStreams.delete(id);
       this.cb.onTransferCanceled?.(id, 'Canceled — partial data deleted');
@@ -621,6 +1080,80 @@ export class TransferEngine {
     }
     const active = this.activeSends.get(id);
     if (active) { active.cancel(false); this.activeSends.delete(id); this.cb.onTransferCanceled?.(id, 'Canceled by receiver'); }
+  }
+
+  async _waitForChannel(peerId, timeoutMs) {
+    const ch = this.channels.get(peerId);
+    if (!ch || ch.readyState === 'closed' || ch.readyState === 'closing') return null;
+    if (ch.readyState === 'open') return ch;
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => { cleanup(); resolve(ch.readyState === 'open' ? ch : null); }, timeoutMs);
+      const onOpen = () => { cleanup(); resolve(ch); };
+      const onClose = () => { cleanup(); resolve(null); };
+      const cleanup = () => { clearTimeout(timer); ch.removeEventListener('open', onOpen); ch.removeEventListener('close', onClose); };
+      ch.addEventListener('open', onOpen); ch.addEventListener('close', onClose);
+    });
+  }
+
+  _waitBufferedLow(ch, fallbackMs = 120) {
+    return new Promise((resolve) => {
+      if (ch.bufferedAmount <= LOW_WATERMARK || ch.readyState !== 'open') {
+        setTimeout(resolve, 0);
+        return;
+      }
+      let settled = false;
+      const done = () => {
+        if (settled) return; settled = true; clearTimeout(timer);
+        ch.removeEventListener('bufferedamountlow', done);
+        ch.removeEventListener('close', done);
+        ch.removeEventListener('error', done);
+        resolve();
+      };
+      const timer = setTimeout(done, fallbackMs);
+      ch.addEventListener('bufferedamountlow', done);
+      ch.addEventListener('close', done);
+      ch.addEventListener('error', done);
+    });
+  }
+
+  async _waitChannelDrain(ch, id, peerId, totalSize, startedAt, isCanceled) {
+    let lastAmt = ch.bufferedAmount;
+    let lastProgressAt = performance.now();
+    let lastUiAt = 0;
+
+    while (ch.bufferedAmount > 0 && ch.readyState === 'open' && !isCanceled()) {
+      await new Promise((resolve) => {
+        let settled = false;
+        const done = () => {
+          if (settled) return; settled = true; clearTimeout(timer);
+          ch.removeEventListener('close', done);
+          ch.removeEventListener('error', done);
+          resolve();
+        };
+        const timer = setTimeout(done, 25);
+        ch.addEventListener('close', done);
+        ch.addEventListener('error', done);
+      });
+
+      if (isCanceled()) return;
+      if (ch.readyState !== 'open') throw new Error('Peer disconnected');
+
+      const now = performance.now();
+      const curAmt = ch.bufferedAmount;
+      if (curAmt < lastAmt) {
+        lastAmt = curAmt;
+        lastProgressAt = now;
+        this.session.touchPeer(peerId);
+      } else if (now - lastProgressAt > 30000) {
+        throw new Error('Transfer stalled — peer stopped receiving');
+      }
+
+      if (now - lastUiAt >= 80) {
+        lastUiAt = now;
+        const wireBytes = totalSize === 0 ? 0 : Math.max(0, Math.min(totalSize - 1, totalSize - curAmt));
+        this._emitProgress(id, wireBytes, totalSize, startedAt, true);
+      }
+    }
   }
 
   _emitProgress(id, transferred, total, startedAt, finishing = false) {

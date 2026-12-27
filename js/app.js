@@ -1,14 +1,14 @@
-import { detectEnvironment, getWindowSizeClass } from './env.js?v=3.7';
+import { detectEnvironment, getWindowSizeClass, setSavedDeviceAlias } from './env.js?v=4.1';
 import {
   getDeviceIdentity, listTrustedDevices, upsertDeviceTrust, removeDeviceRecord,
-} from './security.js?v=3.7';
-import { PeerSession, getTabHostState } from './p2p.js?v=3.7';
-import { TransferEngine, formatBytes, formatSpeed, formatEta } from './transfer.js?v=3.7';
-import { SPRINGS, springReveal } from './motion.js?v=3.7';
+} from './security.js?v=4.1';
+import { PeerSession, WifiDiscovery, getTabHostState } from './p2p.js?v=4.1';
+import { TransferEngine, formatBytes, formatSpeed, formatEta } from './transfer.js?v=4.1';
+import { SPRINGS, springReveal } from './motion.js?v=4.1';
 
 let _qrModPromise = null;
 function loadQrMod() {
-  if (!_qrModPromise) _qrModPromise = import('./qr.js?v=3.7');
+  if (!_qrModPromise) _qrModPromise = import('./qr.js?v=4.1');
   return _qrModPromise;
 }
 
@@ -73,6 +73,20 @@ const els = {
   transfersPane: $('transfersPane'),
 
   shareIdle: $('shareIdle'),
+  selfDeviceIcon: $('selfDeviceIcon'),
+  selfAliasDisplay: $('selfAliasDisplay'),
+  editAliasBtn: $('editAliasBtn'),
+  aliasEditForm: $('aliasEditForm'),
+  aliasInput: $('aliasInput'),
+  cancelAliasBtn: $('cancelAliasBtn'),
+  inviteCard: $('inviteCard'),
+  inviteTitle: $('inviteTitle'),
+  inviteMeta: $('inviteMeta'),
+  acceptInviteBtn: $('acceptInviteBtn'),
+  declineInviteBtn: $('declineInviteBtn'),
+  liveDiscoveryStatus: $('liveDiscoveryStatus'),
+  liveDevicesEmpty: $('liveDevicesEmpty'),
+  liveDevicesList: $('liveDevicesList'),
   createRoomBtn: $('createRoomBtn'),
   createPassInput: $('createPassInput'),
   toggleCreatePassBtn: $('toggleCreatePassBtn'),
@@ -105,6 +119,11 @@ const els = {
   resumeConnBtn: $('resumeConnBtn'),
 
 
+  safetyCard: $('safetyCard'),
+  safetyNumberValue: $('safetyNumberValue'),
+  safetyPeerFp: $('safetyPeerFp'),
+  safetyTrustBtn: $('safetyTrustBtn'),
+  safetyRevokeBtn: $('safetyRevokeBtn'),
   qrStage: $('qrStage'),
   qrCanvas: $('qrCanvas'),
   qrUrlText: $('qrUrlText'),
@@ -150,7 +169,7 @@ const transfers = new Map();
 const systemDarkQuery = window.matchMedia('(prefers-color-scheme: dark)');
 
 function ensureDynamicUiNodes() {
-  // Ensure newer SVG symbols exist even if browser cached an older index.html
+  // Backfill symbols/nodes if the browser serves a stale cached index.html
   const sprite = document.querySelector('svg.svg-sprite, svg.sr-only');
   if (sprite) {
     const extraSymbols = {
@@ -170,7 +189,6 @@ function ensureDynamicUiNodes() {
     }
   }
 
-  // Ensure #resumeConnBtn exists inside #peerBanner even if an older index.html was cached
   if (!els.resumeConnBtn && els.peerBanner) {
     const btn = document.createElement('button');
     btn.id = 'resumeConnBtn';
@@ -281,7 +299,7 @@ function setRouteChips(cls, icon, text) {
 
 function generateSixDigitCode() {
   const arr = new Uint32Array(1);
-  const limit = 4294000000; // Largest multiple of 1,000,000 below 2^32 (zero modulo bias)
+  const limit = 4294000000; // rejection-sampling bound to avoid modulo bias
   let v;
   do {
     crypto.getRandomValues(arr);
@@ -397,6 +415,8 @@ function updatePeerUI() {
   const verified = session ? session.getVerifiedPeers() : [];
   const rawPeers = session ? session.getPeerList() : [];
   const connected = verified.length > 0;
+  const route = session ? session.getBestRoute() : 'direct';
+  const isLan = env?.transportMode === 'lan-desktop';
 
   els.dropZone.classList.toggle('is-disabled', !connected);
   els.sendFilesBtn.disabled = !connected;
@@ -409,27 +429,48 @@ function updatePeerUI() {
   updatePairingCountdownUI();
 
   if (!activeCode) {
-    if (env && !env.lanAvailable) {
-      setRouteChips('md-chip--error', 'warning', 'Server Offline');
-    } else {
-      setRouteChips('md-chip--lan', 'wifi', env?.lanEncrypted ? 'Local TLS 1.3' : 'Local Wi-Fi');
-    }
+    activeVerifiedPeer = null;
+    els.safetyCard?.classList.add('hidden');
+    if (isLan) setRouteChips('md-chip--lan', env.lanEncrypted ? 'lock' : 'wifi', env.lanEncrypted ? 'Local TLS 1.3' : 'Local Wi-Fi');
+    else setRouteChips('md-chip--lan', 'wifi', 'Same-Wi-Fi E2E');
     return;
   }
 
   if (connected) {
+    const p = verified[0];
+    activeVerifiedPeer = p;
     els.peerLoader.classList.add('hidden');
     els.peerStatusIcon.classList.remove('hidden');
     els.peerBanner.classList.add('peer-status-row--connected');
-    setIcon(els.peerStatusIcon, env?.lanEncrypted ? 'lock' : 'wifi');
+    setIcon(els.peerStatusIcon, isLan ? (env?.lanEncrypted ? 'lock' : 'wifi') : 'verified_user');
 
     const names = verified.map((x) => x.name).join(', ');
-    els.peerStatusTitle.textContent = `${verified.length} local device${verified.length > 1 ? 's' : ''} connected`;
-    const routeLabel = env?.lanEncrypted ? 'Local TLS 1.3' : 'Local Wi-Fi · Direct Speed';
+    els.peerStatusTitle.textContent = isLan
+      ? `${verified.length} local device${verified.length > 1 ? 's' : ''} connected`
+      : `${verified.length} verified device${verified.length > 1 ? 's' : ''}`;
+    const routeLabel = isLan
+      ? (env?.lanEncrypted ? 'Local TLS 1.3' : 'Local Wi-Fi · Direct Speed')
+      : (route === 'lan' ? 'Local Wi-Fi + E2E' : 'Direct P2P + E2E');
     els.peerStatusMeta.textContent = `${names} · ${routeLabel}`;
 
-    setRouteChips('md-chip--lan', env?.lanEncrypted ? 'lock' : 'wifi', env?.lanEncrypted ? 'Local TLS 1.3' : 'Local Wi-Fi');
+    if (p.safetyNumber && els.safetyCard) {
+      els.safetyCard.classList.remove('hidden');
+      els.safetyNumberValue.textContent = p.safetyNumber;
+      els.safetyPeerFp.textContent = `${p.name} · Key ${p.fingerprint}${p.trusted ? ' · Trusted' : ' · Unverified'}`;
+      els.safetyTrustBtn.textContent = p.trusted ? 'Trusted' : 'Trust Device';
+      els.safetyTrustBtn.disabled = Boolean(p.trusted);
+    } else {
+      els.safetyCard?.classList.add('hidden');
+    }
+
+    setRouteChips(
+      route === 'lan' || isLan ? 'md-chip--lan' : 'md-chip--connected',
+      isLan ? (env?.lanEncrypted ? 'lock' : 'wifi') : 'lock',
+      isLan ? (env?.lanEncrypted ? 'Local TLS 1.3' : 'Local Wi-Fi') : 'Wi-Fi E2E'
+    );
   } else if (session?.paused) {
+    activeVerifiedPeer = null;
+    els.safetyCard?.classList.add('hidden');
     els.peerLoader.classList.add('hidden');
     els.peerStatusIcon.classList.remove('hidden');
     setIcon(els.peerStatusIcon, 'pause_circle');
@@ -439,12 +480,14 @@ function updatePeerUI() {
     els.peerStatusMeta.textContent = 'No device connected for 1 min · tap Resume to listen again';
     setRouteChips('', 'pause_circle', 'Paused');
   } else {
+    activeVerifiedPeer = null;
+    els.safetyCard?.classList.add('hidden');
     els.peerLoader.classList.remove('hidden');
     els.peerStatusIcon.classList.add('hidden');
     els.peerStatusTitle.textContent = rawPeers.length > 0 ? 'Connecting to device...' : (session?.role === 'host' ? 'Waiting for peer' : 'Connecting to host...');
     els.peerStatusMeta.textContent = session?.role === 'host'
       ? 'Scan the rotating QR or enter the 6-digit code on another device'
-      : 'Connecting over local Wi-Fi...';
+      : (isLan ? 'Connecting over local Wi-Fi...' : 'Establishing direct local Wi-Fi E2E connection...');
     setRouteChips('', 'sync', `Room ${formatCodeDisplay(activeCode)}`);
   }
 }
@@ -484,7 +527,7 @@ function showConnectionError(err) {
     if (env?.isInAppBrowser) {
       els.peerStatusMeta.textContent = 'Open this local Wi-Fi link in Chrome, Firefox, or Safari.';
     } else if (isIceFail) {
-      els.peerStatusMeta.textContent = 'Network firewall blocked peer link. Tap Resume or retry in Chrome/Firefox.';
+      els.peerStatusMeta.textContent = 'Direct connection blocked. Make sure both devices are on the same Wi-Fi (disable VPN) or run desktop/directdrop_lan.py.';
     } else {
       els.peerStatusMeta.textContent = rawMsg || 'Check that both devices are on the same Wi-Fi / hotspot and port 8765 is open.';
     }
@@ -581,6 +624,7 @@ async function leaveRoom(notify = true) {
   if (engine) { engine.detachRoom(); engine.revokeAllUrls(); }
   if (session) await session.leave(true);
   activeCode = null;
+  activeVerifiedPeer = null;
   pendingIdleFiles = [];
   if (location.hash) history.replaceState(null, '', location.pathname);
   els.createPassInput.value = '';
@@ -827,7 +871,6 @@ function onTransferDone(id, details) {
     lbl.textContent = 'Save';
     link.append(makeIcon('download'), lbl);
     item.actionsEl.appendChild(link);
-    // User already explicitly clicked Accept & transfer verified: trigger download automatically!
     try { link.click(); } catch {}
   } else {
     const doneIcon = makeIcon('verified');
@@ -925,6 +968,79 @@ async function toggleQrScanner() {
   }
 }
 
+
+
+function renderLiveDevices(devices) {
+  if (!els.liveDevicesList || !els.liveDevicesEmpty) return;
+  const list = Array.isArray(devices) ? devices : [];
+  if (list.length === 0) {
+    els.liveDevicesList.classList.add('hidden');
+    els.liveDevicesEmpty.classList.remove('hidden');
+    els.liveDevicesList.replaceChildren();
+    return;
+  }
+  els.liveDevicesEmpty.classList.add('hidden');
+  els.liveDevicesList.classList.remove('hidden');
+  els.liveDevicesList.replaceChildren();
+
+  for (const dev of list) {
+    const row = document.createElement('div');
+    row.className = 'nearby-row';
+
+    const info = document.createElement('div');
+    info.className = 'nearby-row__info';
+    info.appendChild(makeIcon(dev.deviceType === 'mobile' ? 'smartphone' : 'computer'));
+
+    const txt = document.createElement('div');
+    const nm = document.createElement('div');
+    nm.className = 'nearby-row__name';
+    nm.textContent = dev.name || 'Nearby Device';
+    const meta = document.createElement('div');
+    meta.className = 'nearby-row__meta';
+    const subParts = [dev.os, dev.browser].filter(Boolean);
+    meta.textContent = subParts.length ? `${subParts.join(' · ')} · Same Wi-Fi` : 'Same Wi-Fi';
+    txt.append(nm, meta);
+    info.append(txt);
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'md-btn md-btn--filled';
+    btn.textContent = 'Connect';
+    btn.addEventListener('click', async () => {
+      if (!discovery) return;
+      btn.disabled = true;
+      try {
+        const code = generateSixDigitCode();
+        await startHostRoom(code, '');
+        const metaObj = session.getPairingMeta();
+        await discovery.sendInvite(dev.id, code, metaObj.qrNonce || '');
+        showSnackbar(`Invited ${dev.name} — waiting for them to accept`);
+      } catch (err) {
+        showSnackbar(err?.message || 'Could not reach device');
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    row.append(info, btn);
+    els.liveDevicesList.appendChild(row);
+  }
+}
+
+function showIncomingInvite(inv) {
+  if (!inv || !inv.roomCode || activeCode) return;
+  pendingInvite = inv;
+  els.inviteTitle.textContent = `${inv.fromName || 'Nearby Device'} wants to connect`;
+  els.inviteMeta.textContent = `Room ${formatCodeDisplay(inv.roomCode)} · Local Wi-Fi`;
+  els.inviteCard.classList.remove('hidden');
+  setView('share');
+  showSnackbar(`${inv.fromName || 'A nearby device'} wants to share files`);
+}
+
+function hideIncomingInvite() {
+  pendingInvite = null;
+  els.inviteCard?.classList.add('hidden');
+}
 
 async function pollOpenLanRooms() {
   if (!env?.lanAvailable || !identity || document.hidden || activeCode) return;
@@ -1028,7 +1144,6 @@ function appendKvRow(dl, label, value) {
 }
 
 async function init() {
-  // Paint & bind core UI synchronously on frame 0 before any async I/O
   ensureDynamicUiNodes();
   applyAppearance();
   setView('share');
@@ -1050,29 +1165,27 @@ async function init() {
   document.querySelectorAll('[data-scheme-opt]').forEach((b) => b.addEventListener('click', () => { localStorage.setItem('dd-scheme', b.dataset.schemeOpt); applyAppearance(); }));
 
   env = await detectEnvironment();
+  const isLanMode = env.transportMode === 'lan-desktop';
 
-  if (!env.lanAvailable) {
+  if (!isLanMode && !env.supportsWebCrypto) {
     els.securityStrip.classList.add('security-strip--warn');
     setIcon(els.securityStripIcon, 'gpp_bad');
-    els.securityStripTitle.textContent = 'Start Local Server (python3 desktop/directdrop_lan.py)';
+    els.securityStripTitle.textContent = 'HTTPS Required for Browser Mode';
     els.createRoomBtn.disabled = true;
     els.joinBtn.disabled = true;
-    els.drawerEnvTitle.textContent = env.isDesktop ? `Desktop · ${env.os}` : `${env.os} · ${env.browser}`;
-    els.drawerEnvMeta.textContent = 'LAN Server Offline';
-    els.infoEnvKv.replaceChildren();
-    appendKvRow(els.infoEnvKv, 'Status', 'LAN server not detected');
-    appendKvRow(els.infoEnvKv, 'How to Start', 'python3 desktop/directdrop_lan.py');
-    updatePeerUI();
     return;
   }
 
-  identity = await getDeviceIdentity();
+  identity = await getDeviceIdentity(!isLanMode);
+
+  setIcon(els.selfDeviceIcon, env.deviceType === 'mobile' ? 'smartphone' : 'computer');
+  els.selfAliasDisplay.textContent = env.deviceName;
 
   session = new PeerSession(env, identity, {
     onRoomReady: () => engine.attachRoom(),
     onQrRotate: () => { lastQrRotateAt = Date.now(); renderRoomQr(); updatePairingCountdownUI(); },
     onPairingUpdate: () => updatePairingCountdownUI(),
-    onPeerJoin: (peerId) => { engine.registerPeer(peerId); updatePeerUI(); },
+    onPeerJoin: (peerId, pc) => { engine.registerPeer(peerId, pc); updatePeerUI(); },
     onPeerLeave: (peerId, reason) => { engine.unregisterPeer(peerId); updatePeerUI(); showSnackbar(reason || 'Peer disconnected'); },
     onPeersChange: () => updatePeerUI(),
     onPauseChange: (isPaused) => {
@@ -1084,10 +1197,11 @@ async function init() {
 
   engine = new TransferEngine(session, identity, env, {
     onPeerAuthenticated: () => {
+      hideIncomingInvite();
       qrVisible = false;
       els.toggleQrBtn.setAttribute('aria-pressed', 'false');
       updatePeerUI();
-      showSnackbar('Connected! Ready to send');
+      showSnackbar(isLanMode ? 'Connected! Ready to send' : 'Connected & E2E encrypted');
       if (pendingIdleFiles.length > 0) {
         const queued = pendingIdleFiles.splice(0);
         engine.sendFiles(queued);
@@ -1112,23 +1226,94 @@ async function init() {
     onTransferError: (id, reason) => onTransferEnded(id, reason, true),
   });
 
+  discovery = new WifiDiscovery(env, identity, {
+    onDevicesChange: (list) => renderLiveDevices(list),
+    onInvite: (inv) => showIncomingInvite(inv),
+    onStatusChange: (st) => {
+      if (!els.liveDiscoveryStatus) return;
+      els.liveDiscoveryStatus.textContent = st === 'ready' ? 'Live · Wi-Fi' : st === 'scanning' ? 'Scanning...' : 'Code / QR Mode';
+    },
+  });
+  discovery.start().catch(() => {});
+  window.addEventListener('beforeunload', () => discovery?.stop());
+
+  els.editAliasBtn?.addEventListener('click', () => {
+    els.aliasInput.value = env.deviceName;
+    els.aliasEditForm.classList.remove('hidden');
+    els.aliasInput.focus();
+    els.aliasInput.select();
+  });
+  els.cancelAliasBtn?.addEventListener('click', () => {
+    els.aliasEditForm.classList.add('hidden');
+  });
+  els.aliasEditForm?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const updated = setSavedDeviceAlias(els.aliasInput.value);
+    if (!updated) return;
+    env.deviceName = updated;
+    els.selfAliasDisplay.textContent = updated;
+    els.aliasEditForm.classList.add('hidden');
+    await discovery?.updateName(updated);
+    showSnackbar(`Device renamed to "${updated}"`);
+  });
+
+  els.acceptInviteBtn?.addEventListener('click', async () => {
+    const inv = pendingInvite;
+    hideIncomingInvite();
+    if (!inv || !inv.roomCode) return;
+    await startJoinRoom(inv.roomCode, '', inv.qrNonce || '');
+  });
+  els.declineInviteBtn?.addEventListener('click', () => {
+    hideIncomingInvite();
+    showSnackbar('Connection request declined');
+  });
+
+  els.safetyTrustBtn?.addEventListener('click', async () => {
+    if (!activeVerifiedPeer) return;
+    await upsertDeviceTrust({
+      deviceId: activeVerifiedPeer.deviceId,
+      fingerprint: activeVerifiedPeer.fingerprint,
+      name: activeVerifiedPeer.name,
+      trusted: true,
+      revoked: false,
+    });
+    activeVerifiedPeer.trusted = true;
+    updatePeerUI();
+    showSnackbar('Device marked as trusted');
+  });
+  els.safetyRevokeBtn?.addEventListener('click', async () => {
+    if (!activeVerifiedPeer) return;
+    await upsertDeviceTrust({
+      deviceId: activeVerifiedPeer.deviceId,
+      fingerprint: activeVerifiedPeer.fingerprint,
+      name: activeVerifiedPeer.name,
+      trusted: false,
+      revoked: true,
+    });
+    session.disconnectPeer(activeVerifiedPeer.id, 'Device revoked');
+    showSnackbar('Device revoked and disconnected');
+  });
+
   const sec = session.getSecuritySummary();
   els.securityStrip.classList.remove('security-strip--warn');
   setIcon(els.securityStripIcon, sec.icon || 'wifi');
   els.securityStripTitle.textContent = sec.title;
 
-  const modeText = env.lanEncrypted ? 'Local LAN (TLS 1.3)' : 'Local LAN (Direct HTTP)';
-  els.drawerEnvTitle.textContent = env.isDesktop ? `Desktop · ${env.os}` : `${env.os} · ${env.browser}`;
-  els.drawerEnvMeta.textContent = `LAN ${env.lanServer.lanIp}:${env.lanServer.port}`;
+  const modeText = isLanMode
+    ? (env.lanEncrypted ? 'Local LAN (TLS 1.3)' : 'Local LAN (Direct HTTP)')
+    : 'Same-Wi-Fi WebRTC (E2EE)';
+  els.drawerEnvTitle.textContent = env.deviceName;
+  els.drawerEnvMeta.textContent = env.lanServer ? `LAN ${env.lanServer.lanIp}:${env.lanServer.port}` : `${env.os} · ${modeText}`;
 
   els.infoEnvKv.replaceChildren();
+  appendKvRow(els.infoEnvKv, 'Device Name', env.deviceName);
   appendKvRow(els.infoEnvKv, 'Mode', modeText);
-  appendKvRow(els.infoEnvKv, 'Transport', env.lanEncrypted ? 'Local TLS 1.3 HTTPS' : 'Direct Local HTTP (Max Speed)');
+  appendKvRow(els.infoEnvKv, 'Encryption', isLanMode ? (env.lanEncrypted ? 'Local TLS 1.3 HTTPS' : 'Direct Local HTTP (Max Speed)') : 'WebRTC DTLS + X25519 + AES-256-GCM');
   appendKvRow(els.infoEnvKv, 'Device Identity', `${identity.alg} (${identity.fingerprint})`);
-  appendKvRow(els.infoEnvKv, 'Transfer Limit', 'Exact Byte-Length Check · Max 2 GiB');
+  appendKvRow(els.infoEnvKv, 'Live Discovery', isLanMode ? 'Local Server SSE + UDP Multicast (224.0.0.167)' : 'Same-Wi-Fi Lobby (Zero Paid Relays)');
   appendKvRow(els.infoEnvKv, 'Environment', `${env.isDesktop ? 'Desktop' : 'Mobile'} (${env.os} · ${env.browser})`);
   appendKvRow(els.infoEnvKv, 'Direct to Disk', env.supportsFileSystemAccess ? 'Supported (Non-Overwriting)' : 'Auto-Download + Save Button');
-  appendKvRow(els.infoEnvKv, 'Local Address', env.lanServer.lanUrl);
+  if (env.lanServer) appendKvRow(els.infoEnvKv, 'Local Address', env.lanServer.lanUrl);
 
   els.devAvatarImg.addEventListener('error', () => {
     els.devAvatarImg.classList.add('hidden');
@@ -1140,7 +1325,7 @@ async function init() {
     els.menuDiskMeta.textContent = 'Desktop Chromium';
   }
   if (!env.supportsCameraQr) {
-    els.cameraHint.textContent = 'Tip: Point your phone camera directly at the QR code, or run with --tls for in-browser scanning.';
+    els.cameraHint.textContent = 'Tip: Point your phone camera directly at the QR code, or tap a nearby device in Share.';
   }
 
   els.railQuickBtn.addEventListener('click', () => {
@@ -1308,8 +1493,7 @@ async function init() {
   els.joinCodeInput.addEventListener('input', () => {
     hideJoinError();
     const raw = els.joinCodeInput.value.trim();
-    // Smart paste: allow pasting a full DirectDrop share link directly into the code box!
-    const hashIdx = raw.indexOf('#');
+      const hashIdx = raw.indexOf('#');
     if (hashIdx >= 0) {
       const parsed = parseRoomHash(raw.slice(hashIdx));
       if (parsed) {
@@ -1334,7 +1518,6 @@ async function init() {
       els.joinCodeInput.value = formatted;
     }
 
-    // Auto-connect immediately as soon as 6 digits are entered (unless passphrase box is open & empty)
     const passOpen = !els.joinPassField.classList.contains('hidden');
     if (digits.length === 6 && (!passOpen || els.joinPassInput.value.trim().length > 0)) {
       startJoinRoom(digits, els.joinPassInput.value.trim(), '');

@@ -1,4 +1,13 @@
-/** DirectDrop — Local LAN Environment & Capability Detection */
+const ALIAS_KEY = 'dd-device-alias';
+const ADJECTIVES = [
+  'Swift', 'Bright', 'Calm', 'Clever', 'Crisp', 'Gentle', 'Golden', 'Keen',
+  'Lively', 'Misty', 'Nimble', 'Quiet', 'Silver', 'Solar', 'Steady', 'Sunny',
+];
+const NOUNS = [
+  'Falcon', 'Mango', 'Tiger', 'Cedar', 'Comet', 'Coral', 'Finch', 'Harbor',
+  'Lotus', 'Maple', 'Otter', 'Panda', 'Pebble', 'River', 'Robin', 'Spark',
+];
+
 export function detectOS() {
   const ua = navigator.userAgent || '';
   const platform = navigator.userAgentData?.platform || navigator.platform || '';
@@ -32,6 +41,45 @@ export function isDesktopFormFactor() {
   return os === 'Linux' || os === 'Windows' || os === 'macOS';
 }
 
+function isLocalHostOrigin() {
+  const host = location.hostname || '';
+  return (
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host === '[::1]' ||
+    host.endsWith('.local') ||
+    /^192\.168\.\d+\.\d+$/.test(host) ||
+    /^10\.\d+\.\d+\.\d+$/.test(host) ||
+    /^172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+$/.test(host)
+  );
+}
+
+function generateDefaultAlias() {
+  const buf = new Uint32Array(2);
+  try { crypto.getRandomValues(buf); } catch {
+    buf[0] = Math.floor(Math.random() * 100000);
+    buf[1] = Math.floor(Math.random() * 100000);
+  }
+  return `${ADJECTIVES[buf[0] % ADJECTIVES.length]} ${NOUNS[buf[1] % NOUNS.length]}`;
+}
+
+export function getSavedDeviceAlias(fallbackName = '') {
+  try {
+    const saved = (localStorage.getItem(ALIAS_KEY) || '').replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, 36);
+    if (saved) return saved;
+  } catch {}
+  const initial = (fallbackName || generateDefaultAlias()).replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, 36);
+  try { localStorage.setItem(ALIAS_KEY, initial); } catch {}
+  return initial;
+}
+
+export function setSavedDeviceAlias(rawName) {
+  const cleaned = String(rawName || '').replace(/[\x00-\x1f\x7f]/g, '').trim().slice(0, 36);
+  if (!cleaned) return '';
+  try { localStorage.setItem(ALIAS_KEY, cleaned); } catch {}
+  return cleaned;
+}
+
 export async function detectEnvironment() {
   const os = detectOS();
   const browser = detectBrowser();
@@ -47,9 +95,9 @@ export async function detectEnvironment() {
   const supportsWebCrypto = Boolean(window.crypto && window.crypto.subtle);
 
   let lanServer = null;
-  if (location.protocol === 'http:' || location.protocol === 'https:') {
+  if ((location.protocol === 'http:' || location.protocol === 'https:') && isLocalHostOrigin()) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 800);
+    const timer = setTimeout(() => controller.abort(), 450);
     try {
       const res = await fetch('/api/lan-info', { cache: 'no-store', signal: controller.signal });
       if (res.ok) {
@@ -61,20 +109,24 @@ export async function detectEnvironment() {
   }
 
   const isLoopback = location.hostname === 'localhost' || location.hostname === '127.0.0.1' || location.hostname === '[::1]';
+  const defaultAlias = (lanServer?.deviceName && isLoopback) ? lanServer.deviceName : generateDefaultAlias();
+  const deviceName = getSavedDeviceAlias(defaultAlias);
+
   return {
     os,
     browser,
     isDesktop,
+    deviceType: isDesktop ? 'desktop' : 'mobile',
     isInAppBrowser,
     windowClass: getWindowSizeClass(),
     supportsFileSystemAccess,
     supportsCameraQr,
     supportsWebCrypto,
     isSecureContext: window.isSecureContext,
-    transportMode: 'lan-desktop',
+    transportMode: lanServer ? 'lan-desktop' : 'wifi-p2p',
     lanAvailable: Boolean(lanServer),
     lanEncrypted: Boolean(lanServer?.encrypted),
     lanServer,
-    deviceName: (lanServer?.deviceName && isLoopback) ? lanServer.deviceName : `${os} ${browser}`,
+    deviceName,
   };
 }
