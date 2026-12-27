@@ -1,14 +1,14 @@
-import { detectEnvironment, getWindowSizeClass, setSavedDeviceAlias } from './env.js?v=4.1';
+import { detectEnvironment, getWindowSizeClass, setSavedDeviceAlias } from './env.js?v=4.2';
 import {
   getDeviceIdentity, listTrustedDevices, upsertDeviceTrust, removeDeviceRecord,
-} from './security.js?v=4.1';
-import { PeerSession, WifiDiscovery, getTabHostState } from './p2p.js?v=4.1';
-import { TransferEngine, formatBytes, formatSpeed, formatEta } from './transfer.js?v=4.1';
-import { SPRINGS, springReveal } from './motion.js?v=4.1';
+} from './security.js?v=4.2';
+import { PeerSession, WifiDiscovery, getTabHostState } from './p2p.js?v=4.2';
+import { TransferEngine, formatBytes, formatSpeed, formatEta } from './transfer.js?v=4.2';
+import { SPRINGS, springReveal } from './motion.js?v=4.2';
 
 let _qrModPromise = null;
 function loadQrMod() {
-  if (!_qrModPromise) _qrModPromise = import('./qr.js?v=4.1');
+  if (!_qrModPromise) _qrModPromise = import('./qr.js?v=4.2');
   return _qrModPromise;
 }
 
@@ -158,9 +158,10 @@ const els = {
   clearDoneBtn: $('clearDoneBtn'),
 };
 
-let env = null, identity = null, session = null, engine = null;
+let env = null, identity = null, session = null, engine = null, discovery = null;
 let activeView = 'share', activeCode = null, qrVisible = true;
-let html5Qr = null, qrScannerLoader = null, snackbarTimer = null, countdownTimer = null;
+let activeVerifiedPeer = null, pendingInvite = null;
+let qrVideoStream = null, qrScanRaf = 0, snackbarTimer = null, countdownTimer = null;
 let lastQrRotateAt = 0;
 let openDialogEl = null, lastDialogTrigger = null;
 let pendingIdleFiles = [];
@@ -404,7 +405,8 @@ function updatePairingCountdownUI() {
     els.qrStage.classList.add('hidden');
   } else {
     const wSec = Math.ceil(meta.waitRemainingMs / 1000);
-    els.pairExpiryText.textContent = wSec > 0 ? `Auto-pause in ${wSec}s` : 'Single-use code';
+    const lockTag = meta.hasPassphrase ? 'Passphrase locked · ' : '';
+    els.pairExpiryText.textContent = wSec > 0 ? `${lockTag}Auto-pause in ${wSec}s` : `${lockTag}Single-use code`;
     const qrLeft = Math.max(1, 30 - Math.floor((Date.now() - lastQrRotateAt) / 1000));
     els.qrRefreshText.textContent = `QR rotates in ${qrLeft}s`;
     els.qrStage.classList.toggle('hidden', !qrVisible);
@@ -629,6 +631,10 @@ async function leaveRoom(notify = true) {
   if (location.hash) history.replaceState(null, '', location.pathname);
   els.createPassInput.value = '';
   els.joinPassInput.value = '';
+  els.createPassField.classList.add('hidden');
+  els.toggleCreatePassBtn.setAttribute('aria-expanded', 'false');
+  els.joinPassField.classList.add('hidden');
+  els.toggleJoinPassBtn?.setAttribute('aria-expanded', 'false');
   els.joinCodeInput.value = '';
   els.roomActive.classList.add('hidden');
   els.shareIdle.classList.remove('hidden');
@@ -641,6 +647,9 @@ async function refreshTrustedDialog() {
   if (identity) {
     els.selfFingerprintText.textContent = identity.fingerprint;
     els.selfKeyAlgText.textContent = identity.alg === 'LAN-DeviceID' ? 'Local device identity (No-Self-Join active)' : `${identity.alg} non-extractable key in browser IndexedDB`;
+  } else {
+    els.selfFingerprintText.textContent = 'Initializing...';
+    els.selfKeyAlgText.textContent = 'Loading browser device identity';
   }
   const devices = await listTrustedDevices();
   els.trustedList.replaceChildren();
@@ -1150,6 +1159,12 @@ async function init() {
   updateTransferCountBadge();
 
   els.navButtons.forEach((btn) => btn.addEventListener('click', () => setView(btn.dataset.nav)));
+  els.createPassInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && session && !activeCode) {
+      e.preventDefault();
+      startHostRoom(generateSixDigitCode(), els.createPassInput.value.trim());
+    }
+  });
   els.themeBtn.addEventListener('click', () => setDialog(els.themeBackdrop, els.themeDialog, true, els.themeBtn));
   els.themeCloseBtn.addEventListener('click', () => setDialog(els.themeBackdrop, els.themeDialog, false));
   els.themeBackdrop.addEventListener('click', (e) => { if (e.target === els.themeBackdrop) setDialog(els.themeBackdrop, els.themeDialog, false); });
@@ -1168,6 +1183,7 @@ async function init() {
   const isLanMode = env.transportMode === 'lan-desktop';
 
   if (!isLanMode && !env.supportsWebCrypto) {
+    els.securityStrip.classList.remove('hidden');
     els.securityStrip.classList.add('security-strip--warn');
     setIcon(els.securityStripIcon, 'gpp_bad');
     els.securityStripTitle.textContent = 'HTTPS Required for Browser Mode';
@@ -1226,16 +1242,20 @@ async function init() {
     onTransferError: (id, reason) => onTransferEnded(id, reason, true),
   });
 
-  discovery = new WifiDiscovery(env, identity, {
-    onDevicesChange: (list) => renderLiveDevices(list),
-    onInvite: (inv) => showIncomingInvite(inv),
-    onStatusChange: (st) => {
-      if (!els.liveDiscoveryStatus) return;
-      els.liveDiscoveryStatus.textContent = st === 'ready' ? 'Live · Wi-Fi' : st === 'scanning' ? 'Scanning...' : 'Code / QR Mode';
-    },
-  });
-  discovery.start().catch(() => {});
-  window.addEventListener('beforeunload', () => discovery?.stop());
+  try {
+    discovery = new WifiDiscovery(env, identity, {
+      onDevicesChange: (list) => renderLiveDevices(list),
+      onInvite: (inv) => showIncomingInvite(inv),
+      onStatusChange: (st) => {
+        if (!els.liveDiscoveryStatus) return;
+        els.liveDiscoveryStatus.textContent = st === 'ready' ? 'Live · Wi-Fi' : st === 'scanning' ? 'Scanning...' : 'Code / QR Mode';
+      },
+    });
+    discovery.start().catch(() => {});
+    window.addEventListener('beforeunload', () => discovery?.stop());
+  } catch {
+    if (els.liveDiscoveryStatus) els.liveDiscoveryStatus.textContent = 'Code / QR Mode';
+  }
 
   els.editAliasBtn?.addEventListener('click', () => {
     els.aliasInput.value = env.deviceName;
@@ -1294,10 +1314,8 @@ async function init() {
     showSnackbar('Device revoked and disconnected');
   });
 
-  const sec = session.getSecuritySummary();
+  els.securityStrip.classList.add('hidden');
   els.securityStrip.classList.remove('security-strip--warn');
-  setIcon(els.securityStripIcon, sec.icon || 'wifi');
-  els.securityStripTitle.textContent = sec.title;
 
   const modeText = isLanMode
     ? (env.lanEncrypted ? 'Local LAN (TLS 1.3)' : 'Local LAN (Direct HTTP)')
@@ -1519,8 +1537,12 @@ async function init() {
     }
 
     const passOpen = !els.joinPassField.classList.contains('hidden');
-    if (digits.length === 6 && (!passOpen || els.joinPassInput.value.trim().length > 0)) {
-      startJoinRoom(digits, els.joinPassInput.value.trim(), '');
+    if (digits.length === 6) {
+      if (passOpen && !els.joinPassInput.value.trim()) {
+        els.joinPassInput.focus();
+      } else {
+        startJoinRoom(digits, els.joinPassInput.value.trim(), '');
+      }
     }
   });
   els.joinForm.addEventListener('submit', (e) => {
@@ -1638,6 +1660,7 @@ async function init() {
 }
 init().catch((err) => {
   try {
+    els.securityStrip.classList.remove('hidden');
     els.securityStrip.classList.add('security-strip--warn');
     setIcon(els.securityStripIcon, 'error');
     els.securityStripTitle.textContent = err?.message || 'App failed to start';

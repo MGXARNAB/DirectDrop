@@ -1,4 +1,4 @@
-import { randomBytes, toB64Url, sha256Bytes, toHex } from './security.js?v=4.1';
+import { randomBytes, toB64Url, sha256Bytes, toHex } from './security.js?v=4.2';
 
 const NORM_PATH = (location.pathname || '/').replace(/\/index\.html$/i, '').replace(/\/+$/, '') || '/';
 const APP_NAMESPACE = `directdrop-v4:${(location.hostname || 'local').toLowerCase()}${NORM_PATH}`;
@@ -65,14 +65,14 @@ export async function inspectPeerRoute(pc) {
 
 // Resolve router public IPv4 via ipify, falling back to STUN srflx candidates
 async function detectPublicIpv4() {
-  const fromIpify = async () => {
+  const fromHttpEcho = async (url, isJson) => {
     const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 3000);
+    const timer = setTimeout(() => ctrl.abort(), 2800);
     try {
-      const res = await fetch('https://api.ipify.org?format=json', { cache: 'no-store', signal: ctrl.signal });
+      const res = await fetch(url, { cache: 'no-store', signal: ctrl.signal });
       if (!res.ok) return '';
-      const data = await res.json();
-      const ip = String(data?.ip || '').trim();
+      const raw = isJson ? String((await res.json())?.ip || '') : (await res.text());
+      const ip = raw.trim();
       return /^\d{1,3}(\.\d{1,3}){3}$/.test(ip) ? ip : '';
     } catch {
       return '';
@@ -109,8 +109,10 @@ async function detectPublicIpv4() {
     }
   });
 
-  const ip1 = await fromIpify();
+  const ip1 = await fromHttpEcho('https://api.ipify.org?format=json', true);
   if (ip1) return ip1;
+  const ip2 = await fromHttpEcho('https://ipv4.icanhazip.com/', false);
+  if (ip2) return ip2;
   return await fromStun();
 }
 
