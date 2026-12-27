@@ -59,8 +59,10 @@
   display: flex; flex-direction: column; gap: var(--md-sys-space-5);
 }
 .pane-header { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--md-sys-space-3); flex-wrap: wrap; }
+#shareIdle .pane-header { flex-direction: column; align-items: stretch; gap: var(--md-sys-space-1); }
+.pane-header__top { display: flex; align-items: center; justify-content: space-between; gap: var(--md-sys-space-3); flex-wrap: wrap; }
 .pane-title { font: var(--md-sys-type-headline-md); font-size: clamp(1.375rem, 4.5vw, 1.625rem); line-height: 1.25; color: var(--md-sys-color-on-surface); letter-spacing: -0.015em; }
-.pane-subtitle { font: var(--md-sys-type-body-md); color: var(--md-sys-color-on-surface-variant); margin-top: var(--md-sys-space-1); }
+.pane-subtitle { font: var(--md-sys-type-body-md); color: var(--md-sys-color-on-surface-variant); }
 .stack-col { display: flex; flex-direction: column; gap: var(--md-sys-space-4); }
 .action-stack { display: flex; flex-direction: column; gap: var(--md-sys-space-3); }
 
@@ -352,7 +354,7 @@
   align-items: center;
   justify-content: space-between;
   gap: var(--md-sys-space-2);
-  padding: var(--md-sys-space-2) 0;
+  padding: var(--md-sys-space-2) 0 var(--md-sys-space-3);
   border-bottom: 1px solid var(--md-sys-color-outline-variant);
 }
 .alias-row__info {
@@ -369,19 +371,6 @@
 .alias-edit-row .md-input { flex: 1; min-width: 0; min-height: 44px; }
 
 .live-section { display: flex; flex-direction: column; gap: var(--md-sys-space-2); }
-.live-devices-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--md-sys-space-2);
-}
-.live-status-pill {
-  font: var(--md-sys-type-label-sm);
-  padding: 2px 10px;
-  border-radius: var(--md-sys-shape-full);
-  background: var(--md-sys-color-primary-container);
-  color: var(--md-sys-color-on-primary-container);
-}
 .live-empty-line {
   display: flex;
   align-items: center;
@@ -390,7 +379,8 @@
   font: var(--md-sys-type-body-sm);
   color: var(--md-sys-color-on-surface-variant);
 }
-.md-expressive-loader--sm { width: 18px; height: 18px; flex-shrink: 0; }
+.md-expressive-loader--sm { width: 24px; height: 24px; flex-shrink: 0; }
+.md-expressive-loader--sm .md-expressive-loader__shape { width: 10px; height: 10px; }
 
 .invite-card {
   display: flex;
@@ -419,3 +409,6 @@
   flex-wrap: wrap;
   gap: var(--md-sys-space-3);
 }
+
+.pane-mobile-chip { min-height: 28px; padding: 0 var(--md-sys-space-3); font: var(--md-sys-type-label-sm); }
+.pane-mobile-chip .md-icon { width: 15px; height: 15px; }
