@@ -3,7 +3,7 @@
 
 import argparse, base64, collections, gzip, hashlib, hmac, json, mimetypes, os, platform
 import queue, re, secrets, shutil, socket, ssl, struct, subprocess, tempfile, threading, time
-import urllib.parse, webbrowser
+import ipaddress, urllib.parse, webbrowser, zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -41,6 +41,7 @@ ALLOWED_STATIC = {
     "/js/qr.js": ROOT_DIR / "js" / "qr.js",
     "/js/security.js": ROOT_DIR / "js" / "security.js",
     "/js/transfer.js": ROOT_DIR / "js" / "transfer.js",
+    "/js/drive.js": ROOT_DIR / "js" / "drive.js",
 }
 
 try:
@@ -705,6 +706,498 @@ def start_background_tasks(hub: LanRoomHub, ip: str, port: int, device_name: str
 
 
 
+
+ALREADY_COMPRESSED_EXTS = frozenset({
+    "zip", "rar", "7z", "gz", "xz", "bz2", "zst", "apk", "jar",
+    "jpg", "jpeg", "png", "gif", "webp", "heic", "heif", "avif",
+    "mp3", "m4a", "aac", "ogg", "oga", "opus", "flac", "wma",
+    "mp4", "m4v", "mkv", "mov", "webm", "avi", "3gp", "wmv", "pdf",
+})
+
+MEDIA_MIME_MAP = {
+    "mp4": "video/mp4", "m4v": "video/mp4", "webm": "video/webm", "ogv": "video/ogg",
+    "mov": "video/quicktime", "mkv": "video/x-matroska", "avi": "video/x-msvideo",
+    "3gp": "video/3gpp", "wmv": "video/x-ms-wmv", "mpeg": "video/mpeg", "mpg": "video/mpeg",
+    "ts": "video/mp2t", "flv": "video/x-flv",
+    "mp3": "audio/mpeg", "m4a": "audio/mp4", "aac": "audio/aac", "wav": "audio/wav",
+    "flac": "audio/flac", "ogg": "audio/ogg", "oga": "audio/ogg", "opus": "audio/opus",
+    "jpg": "image/jpeg", "jpeg": "image/jpeg", "png": "image/png", "gif": "image/gif",
+    "webp": "image/webp", "avif": "image/avif", "bmp": "image/bmp", "ico": "image/x-icon",
+}
+
+ACTIVE_CONTENT_EXTS = frozenset({"svg", "svgz", "html", "htm", "xhtml", "xml", "js", "mjs"})
+
+
+def is_loopback_ip(ip_str: str) -> bool:
+    raw = (ip_str or "").strip()
+    if raw.startswith("::ffff:"):
+        raw = raw[7:]
+    try:
+        return ipaddress.ip_address(raw).is_loopback
+    except ValueError:
+        return raw in ("127.0.0.1", "::1", "localhost")
+
+
+def normalize_client_ip(ip_str: str) -> str:
+    raw = (ip_str or "").strip()
+    return raw[7:] if raw.startswith("::ffff:") else raw
+
+
+def classify_file_kind(name: str, is_dir: bool) -> tuple[str, str]:
+    if is_dir:
+        return "folder", "inode/directory"
+    ext = name.rsplit(".", 1)[-1].lower() if "." in name else ""
+    if ext in ACTIVE_CONTENT_EXTS:
+        return "doc", "application/octet-stream"
+    mime = MEDIA_MIME_MAP.get(ext) or (mimetypes.guess_type(name)[0] or "application/octet-stream")
+    if mime.startswith("video/"):
+        return "video", mime
+    if mime.startswith("audio/"):
+        return "audio", mime
+    if mime.startswith("image/"):
+        return "image", mime
+    if ext in ("zip", "rar", "7z", "tar", "gz", "xz", "bz2", "apk"):
+        return "archive", mime
+    if ext in ("pdf", "txt", "md", "json", "csv", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "log", "py", "css", "kt"):
+        return "doc", mime
+    return "file", mime
+
+
+def friendly_ua_name(ua: str) -> str:
+    s = ua or ""
+    if not s:
+        return "Unknown device"
+    if "curl" in s.lower():
+        return "CLI (curl)"
+    m = re.search(r"Android[^;)]*;\s*([^;)]+)", s, re.I)
+    if "android" in s.lower():
+        model = m.group(1).strip() if m else ""
+        return f"{model} (Android)" if model and model.lower() != "k" else "Android device"
+    if "iphone" in s.lower():
+        return "iPhone"
+    if "ipad" in s.lower():
+        return "iPad"
+    if "windows" in s.lower():
+        return "Windows PC"
+    if "macintosh" in s.lower() or "mac os" in s.lower():
+        return "Mac"
+    if "linux" in s.lower():
+        return "Linux device"
+    return "LAN device"
+
+
+class ClientAccessManager:
+    ACTIVE_WINDOW_SEC = 60.0
+
+    def __init__(self, ip_approve: bool = False) -> None:
+        self.lock = threading.Lock()
+        self.ip_approve_enabled = ip_approve
+        self.clients: dict[str, dict] = {}
+
+    def check_and_touch(self, raw_ip: str, user_agent: str) -> tuple[bool, str]:
+        ip = normalize_client_ip(raw_ip)
+        if is_loopback_ip(ip):
+            return True, "allowed"
+        now = time.time()
+        name = friendly_ua_name(user_agent)
+        with self.lock:
+            rec = self.clients.get(ip)
+            if rec is None:
+                status = "pending" if self.ip_approve_enabled else "allowed"
+                rec = {"ip": ip, "name": name, "status": status, "last_seen": now}
+                self.clients[ip] = rec
+            else:
+                rec["last_seen"] = now
+                if user_agent:
+                    rec["name"] = name
+            if rec["status"] == "blocked":
+                return False, "blocked"
+            if self.ip_approve_enabled and rec["status"] != "allowed":
+                rec["status"] = "pending"
+                return False, "pending"
+            return True, "allowed"
+
+    def set_ip_approve(self, enabled: bool) -> None:
+        with self.lock:
+            self.ip_approve_enabled = bool(enabled)
+
+    def set_client_status(self, ip: str, action: str) -> bool:
+        clean_ip = normalize_client_ip(ip)
+        if not clean_ip or is_loopback_ip(clean_ip):
+            return False
+        now = time.time()
+        with self.lock:
+            rec = self.clients.get(clean_ip)
+            if rec is None:
+                rec = {"ip": clean_ip, "name": "LAN device", "status": "allowed", "last_seen": now}
+                self.clients[clean_ip] = rec
+            if action in ("allow", "unblock"):
+                rec["status"] = "allowed"
+            elif action == "block":
+                rec["status"] = "blocked"
+            else:
+                return False
+            rec["last_seen"] = now
+            return True
+
+    def list_clients(self) -> dict:
+        now = time.time()
+        with self.lock:
+            stale = [
+                ip for ip, r in self.clients.items()
+                if (now - r["last_seen"] > self.ACTIVE_WINDOW_SEC) and r["status"] == "allowed"
+            ]
+            for ip in stale:
+                self.clients.pop(ip, None)
+            rows = [
+                {"ip": r["ip"], "name": r["name"], "status": r["status"]}
+                for r in sorted(self.clients.values(), key=lambda x: (x["status"] != "pending", x["ip"]))
+            ]
+            return {"ipApprove": self.ip_approve_enabled, "clients": rows}
+
+
+class SharedDriveManager:
+    def __init__(self, initial_dirs: list[str], password: str = "", read_only: bool = False) -> None:
+        self.lock = threading.Lock()
+        self.roots: list[tuple[str, Path]] = []
+        self.pass_hash = hash_passphrase(password) if password else ""
+        self.read_only = read_only
+        for d in initial_dirs:
+            self.add_root(d)
+
+    def has_password(self) -> bool:
+        return bool(self.pass_hash)
+
+    def check_basic_auth(self, auth_header: str) -> bool:
+        if not self.pass_hash:
+            return True
+        if not auth_header or not auth_header.startswith("Basic "):
+            return False
+        try:
+            decoded = base64.b64decode(auth_header[6:].strip()).decode("utf-8", errors="ignore")
+            password = decoded.split(":", 1)[1] if ":" in decoded else decoded
+            return verify_passphrase(self.pass_hash, password)
+        except Exception:
+            return False
+
+    def add_root(self, raw_dir: str) -> tuple[str | None, str | None]:
+        raw = (raw_dir or "").strip()
+        if not raw:
+            return None, "Folder path is empty."
+        try:
+            resolved = Path(raw).expanduser().resolve(strict=True)
+        except OSError:
+            return None, f"Folder does not exist: {raw}"
+        if not resolved.is_dir():
+            return None, f"Not a directory: {raw}"
+        with self.lock:
+            for existing_name, existing_path in self.roots:
+                if existing_path == resolved:
+                    return existing_name, None
+            base_name = sanitize_filename(resolved.name or "Shared")
+            used = {n for n, _ in self.roots}
+            name = base_name
+            idx = 2
+            while name in used:
+                name = f"{base_name} ({idx})"
+                idx += 1
+            self.roots.append((name, resolved))
+            return name, None
+
+    def remove_root(self, name: str) -> bool:
+        with self.lock:
+            before = len(self.roots)
+            self.roots = [(n, p) for n, p in self.roots if n != name]
+            return len(self.roots) != before
+
+    def list_roots(self) -> list[dict]:
+        with self.lock:
+            snapshot = list(self.roots)
+        out = []
+        for name, path in snapshot:
+            if not path.is_dir():
+                continue
+            count = 0
+            try:
+                with os.scandir(path) as it:
+                    for _ in it:
+                        count += 1
+            except OSError:
+                pass
+            out.append({"name": name, "count": count})
+        return out
+
+    def resolve_path(self, virtual_path: str, allow_missing: bool = False) -> tuple[str, Path, Path, str] | None:
+        norm = (virtual_path or "").replace("\\", "/").strip("/")
+        with self.lock:
+            snapshot = list(self.roots)
+        if not snapshot or not norm:
+            return None
+        parts = [p for p in norm.split("/") if p]
+        if any(p in (".", "..") for p in parts):
+            return None
+        root_name = None
+        root_path = None
+        rel_parts: list[str] = []
+        for n, p in snapshot:
+            if parts[0] == n:
+                root_name, root_path = n, p
+                rel_parts = parts[1:]
+                break
+        if root_path is None:
+            if len(snapshot) == 1:
+                root_name, root_path = snapshot[0]
+                rel_parts = parts
+            else:
+                return None
+        safe_rel = [sanitize_filename(seg) for seg in rel_parts]
+        candidate = root_path.joinpath(*safe_rel) if safe_rel else root_path
+        try:
+            resolved = candidate.resolve(strict=not allow_missing)
+        except OSError:
+            return None
+        if not resolved.is_relative_to(root_path):
+            return None
+        clean_vpath = root_name if not safe_rel else f"{root_name}/" + "/".join(safe_rel)
+        return root_name, root_path, resolved, clean_vpath
+
+    def list_entries(self, virtual_path: str = "", query: str = "") -> dict | None:
+        q = (query or "").strip().lower()
+        with self.lock:
+            snapshot = list(self.roots)
+        if q:
+            results = []
+            for rname, rpath in snapshot:
+                if not rpath.is_dir():
+                    continue
+                for dirpath, dirnames, filenames in os.walk(rpath, followlinks=False):
+                    dirnames[:] = [d for d in dirnames if not d.startswith(".")]
+                    base_p = Path(dirpath)
+                    for fname in filenames:
+                        if fname.startswith(".") or q not in fname.lower():
+                            continue
+                        fp = base_p / fname
+                        try:
+                            rfp = fp.resolve(strict=True)
+                            if not rfp.is_relative_to(rpath):
+                                continue
+                            st = rfp.stat()
+                        except OSError:
+                            continue
+                        rel = rfp.relative_to(rpath).as_posix()
+                        kind, mime = classify_file_kind(fname, False)
+                        results.append({
+                            "name": fname,
+                            "path": f"{rname}/{rel}",
+                            "size": st.st_size,
+                            "mtime": int(st.st_mtime * 1000),
+                            "kind": kind,
+                            "mime": mime,
+                        })
+                        if len(results) >= 300:
+                            break
+                    if len(results) >= 300:
+                        break
+            results.sort(key=lambda x: x["name"].lower())
+            return {"path": "", "query": query, "entries": results}
+
+        if not virtual_path.strip("/"):
+            if len(snapshot) == 1:
+                virtual_path = snapshot[0][0]
+            else:
+                entries = []
+                for rname, rpath in snapshot:
+                    if not rpath.is_dir():
+                        continue
+                    try:
+                        st = rpath.stat()
+                        mtime = int(st.st_mtime * 1000)
+                    except OSError:
+                        mtime = 0
+                    entries.append({
+                        "name": rname, "path": rname, "size": 0,
+                        "mtime": mtime, "kind": "folder", "mime": "inode/directory",
+                    })
+                return {"path": "", "entries": entries}
+
+        res = self.resolve_path(virtual_path)
+        if not res:
+            return None
+        root_name, root_path, target, clean_vpath = res
+        if not target.is_dir():
+            return None
+
+        folders = []
+        files = []
+        try:
+            with os.scandir(target) as it:
+                for entry in it:
+                    if entry.name.startswith("."):
+                        continue
+                    try:
+                        resolved_child = Path(entry.path).resolve(strict=True)
+                        if not resolved_child.is_relative_to(root_path):
+                            continue
+                        st = entry.stat(follow_symlinks=True)
+                    except OSError:
+                        continue
+                    is_dir = entry.is_dir(follow_symlinks=True)
+                    rel = f"{clean_vpath}/{entry.name}"
+                    kind, mime = classify_file_kind(entry.name, is_dir)
+                    item = {
+                        "name": entry.name,
+                        "path": rel,
+                        "size": 0 if is_dir else st.st_size,
+                        "mtime": int(st.st_mtime * 1000),
+                        "kind": kind,
+                        "mime": mime,
+                    }
+                    (folders if is_dir else files).append(item)
+        except OSError:
+            return None
+
+        folders.sort(key=lambda x: x["name"].lower())
+        files.sort(key=lambda x: x["name"].lower())
+        return {"path": clean_vpath, "entries": folders + files}
+
+    def collect_zip_items(self, paths: list[str] | None, folder_path: str = "") -> list[tuple[str, Path]]:
+        items: list[tuple[str, Path]] = []
+        seen: set[Path] = set()
+
+        def add_target(vpath: str) -> None:
+            res = self.resolve_path(vpath)
+            if not res:
+                return
+            rname, rpath, target, clean_vpath = res
+            if target.is_file():
+                if target not in seen:
+                    seen.add(target)
+                    items.append((clean_vpath, target))
+            elif target.is_dir():
+                for dp, dns, fns in os.walk(target, followlinks=False):
+                    dns[:] = [d for d in dns if not d.startswith(".")]
+                    base_p = Path(dp)
+                    for fn in fns:
+                        if fn.startswith("."):
+                            continue
+                        fp = base_p / fn
+                        try:
+                            rfp = fp.resolve(strict=True)
+                        except OSError:
+                            continue
+                        if not rfp.is_relative_to(rpath) or not rfp.is_file() or rfp in seen:
+                            continue
+                        seen.add(rfp)
+                        arc = f"{rname}/{rfp.relative_to(rpath).as_posix()}"
+                        items.append((arc, rfp))
+
+        if paths:
+            for p in paths[:2000]:
+                add_target(str(p))
+        elif folder_path.strip("/"):
+            add_target(folder_path)
+        else:
+            with self.lock:
+                rnames = [n for n, _ in self.roots]
+            for rn in rnames:
+                add_target(rn)
+        return items
+
+    def pick_unique_target(self, parent_dir: Path, raw_name: str) -> Path:
+        clean = sanitize_filename(raw_name)
+        dot = clean.rfind(".")
+        stem, ext = (clean[:dot], clean[dot:]) if dot > 0 else (clean, "")
+        candidate = parent_dir / clean
+        idx = 1
+        while candidate.exists() and idx < 10000:
+            candidate = parent_dir / f"{stem} ({idx}){ext}"
+            idx += 1
+        return candidate
+
+    def prepare_upload_target(self, folder_vpath: str, rel_filename: str, overwrite: bool = False) -> tuple[Path | None, str | None]:
+        if self.read_only:
+            return None, "Shared drive is read-only."
+        with self.lock:
+            snapshot = list(self.roots)
+        if not snapshot:
+            return None, "No shared folder is configured."
+        target_folder_vpath = folder_vpath.strip("/") or snapshot[0][0]
+        res = self.resolve_path(target_folder_vpath)
+        if not res:
+            return None, "Shared folder not found."
+        _, root_path, parent_dir, _ = res
+        if not parent_dir.is_dir():
+            return None, "Upload destination is not a folder."
+        parts = [p for p in (rel_filename or "upload").replace("\\", "/").split("/") if p]
+        if not parts or any(p in (".", "..") for p in parts):
+            return None, "Invalid filename."
+        sub_dirs = [sanitize_filename(p) for p in parts[:-1]]
+        cur = parent_dir
+        for sd in sub_dirs:
+            nxt = cur / sd
+            nxt.mkdir(exist_ok=True)
+            resolved_nxt = nxt.resolve(strict=True)
+            if not resolved_nxt.is_relative_to(root_path):
+                return None, "Invalid upload path."
+            cur = resolved_nxt
+        final_name = sanitize_filename(parts[-1])
+        target = (cur / final_name) if overwrite else self.pick_unique_target(cur, final_name)
+        if not target.resolve(strict=False).is_relative_to(root_path):
+            return None, "Invalid upload destination."
+        return target, None
+
+    def delete_paths(self, paths: list[str]) -> tuple[int, list[str]]:
+        if self.read_only:
+            return 0, ["Shared drive is read-only."]
+        deleted = 0
+        errors = []
+        for p in paths:
+            res = self.resolve_path(str(p))
+            if not res:
+                errors.append(f"Not found: {p}")
+                continue
+            _, root_path, target, _ = res
+            if target == root_path:
+                errors.append("Cannot delete a shared root folder.")
+                continue
+            try:
+                if target.is_dir():
+                    shutil.rmtree(target)
+                else:
+                    target.unlink()
+                deleted += 1
+            except OSError as exc:
+                errors.append(f"Failed to delete {target.name}: {exc.strerror or exc}")
+        return deleted, errors
+
+
+class _ChunkedStreamWriter:
+    """Streams non-seekable bytes (such as ZipFile output) using HTTP/1.1 chunked encoding."""
+    def __init__(self, wfile) -> None:
+        self.wfile = wfile
+        self.pos = 0
+
+    def write(self, data: bytes) -> int:
+        if not data:
+            return 0
+        mv = memoryview(data)
+        self.wfile.write(f"{len(mv):X}\r\n".encode("ascii"))
+        self.wfile.write(mv)
+        self.wfile.write(b"\r\n")
+        self.pos += len(mv)
+        return len(mv)
+
+    def tell(self) -> int:
+        return self.pos
+
+    def flush(self) -> None:
+        self.wfile.flush()
+
+    def finish(self) -> None:
+        self.wfile.write(b"0\r\n\r\n")
+        self.wfile.flush()
+
+
 class StaticAssetCache:
     """In-memory static asset cache keyed by mtime with gzip and ETag."""
     def __init__(self) -> None:
@@ -776,7 +1269,7 @@ class FastDualStackHTTPServer(ThreadingHTTPServer):
         super().process_request_thread(request, client_address)
 
 
-def make_handler(hub: LanRoomHub, limiter: SlidingRateLimiter, server_info: dict):
+def make_handler(hub: LanRoomHub, limiter: SlidingRateLimiter, server_info: dict, drive: SharedDriveManager, access: ClientAccessManager):
     static_cache = StaticAssetCache()
     for _fp in set(ALLOWED_STATIC.values()):
         if _fp.is_file() and not _fp.is_symlink():
@@ -802,6 +1295,7 @@ def make_handler(hub: LanRoomHub, limiter: SlidingRateLimiter, server_info: dict
                     "default-src 'self'; script-src 'self'; "
                     "style-src 'self'; font-src 'self'; "
                     "img-src 'self' https://github.com https://avatars.githubusercontent.com data: blob:; "
+                    "media-src 'self' blob:; "
                     "connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'",
                 )
 
@@ -873,6 +1367,171 @@ def make_handler(hub: LanRoomHub, limiter: SlidingRateLimiter, server_info: dict
             except Exception:
                 return None
 
+        def _is_host_client(self) -> bool:
+            return is_loopback_ip(self._client_ip())
+
+        def _require_ip_allowed(self) -> bool:
+            ok, state = access.check_and_touch(self._client_ip(), self.headers.get("User-Agent", ""))
+            if not ok:
+                msg = "Waiting for host approval on this network." if state == "pending" else "Access blocked by host."
+                self._send_json({"code": f"ip-{state}", "error": msg}, status=403, close=True)
+                return False
+            return True
+
+        def _require_drive_auth(self) -> bool:
+            if not drive.check_basic_auth(self.headers.get("Authorization", "")):
+                self.send_response(401)
+                self._security_headers()
+                self.send_header("WWW-Authenticate", 'Basic realm="DirectDrop Shared Drive"')
+                self.send_header("Content-Length", "0")
+                self.send_header("Connection", "close")
+                self.close_connection = True
+                self.end_headers()
+                return False
+            return True
+
+        def _serve_drive_file(self, target: Path, inline: bool) -> None:
+            if not target.is_file():
+                self._send_json({"error": "File not found"}, status=404); return
+            try:
+                total = target.stat().st_size
+            except OSError:
+                self._send_json({"error": "Cannot read file"}, status=500); return
+
+            ext = target.name.rsplit(".", 1)[-1].lower() if "." in target.name else ""
+            # Never serve active content (SVG/HTML/JS) inline on the app origin
+            force_attachment = (not inline) or (ext in ACTIVE_CONTENT_EXTS)
+            _, mime = classify_file_kind(target.name, False)
+            if force_attachment and ext in ACTIVE_CONTENT_EXTS:
+                mime = "application/octet-stream"
+
+            range_hdr = self.headers.get("Range", "")
+            start, end, partial = 0, max(0, total - 1), False
+            if range_hdr.startswith("bytes=") and total > 0:
+                spec = range_hdr[6:].split(",", 1)[0].strip()
+                if "-" not in spec:
+                    self.send_response(416)
+                    self._security_headers()
+                    self.send_header("Content-Range", f"bytes */{total}")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                p_start, p_end = spec.split("-", 1)
+                try:
+                    if not p_start:
+                        suffix = int(p_end)
+                        if suffix <= 0:
+                            raise ValueError()
+                        start = max(0, total - suffix)
+                    else:
+                        start = int(p_start)
+                        if p_end:
+                            end = int(p_end)
+                    if start < 0 or start >= total or end < start:
+                        raise ValueError()
+                    end = min(end, total - 1)
+                    partial = True
+                except ValueError:
+                    self.send_response(416)
+                    self._security_headers()
+                    self.send_header("Content-Range", f"bytes */{total}")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+
+            resp_len = 0 if total == 0 else (end - start + 1)
+            ascii_name = target.name.encode("ascii", "ignore").decode("ascii").replace('"', "_") or "file"
+            utf8_name = urllib.parse.quote(target.name, safe="")
+            disp = "attachment" if force_attachment else "inline"
+
+            self.send_response(206 if partial else 200)
+            self._security_headers()
+            self.send_header("Content-Type", mime)
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Length", str(resp_len))
+            self.send_header("Content-Disposition", f'{disp}; filename="{ascii_name}"; filename*=UTF-8\'\'{utf8_name}')
+            if partial:
+                self.send_header("Content-Range", f"bytes {start}-{end}/{total}")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "close")
+            self.close_connection = True
+            self.end_headers()
+
+            if resp_len == 0:
+                return
+            try:
+                with target.open("rb") as f:
+                    if start > 0:
+                        f.seek(start)
+                    remaining = resp_len
+                    while remaining > 0:
+                        chunk = f.read(min(256 * 1024, remaining))
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
+                        remaining -= len(chunk)
+                    self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                pass
+
+        def _serve_drive_zip(self, items: list[tuple[str, Path]]) -> None:
+            if not items:
+                self._send_json({"error": "No files to zip"}, status=422); return
+            stamp = time.strftime("%Y%m%d_%H%M%S")
+            zname = f"directdrop_{stamp}.zip"
+            self.send_response(200)
+            self._security_headers()
+            self.send_header("Content-Type", "application/zip")
+            self.send_header("Content-Disposition", f'attachment; filename="{zname}"')
+            self.send_header("Transfer-Encoding", "chunked")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "close")
+            self.close_connection = True
+            self.end_headers()
+
+            writer = _ChunkedStreamWriter(self.wfile)
+            try:
+                with zipfile.ZipFile(writer, mode="w", compression=zipfile.ZIP_DEFLATED, allowZip64=True) as zf:
+                    for arcname, fpath in items:
+                        ext = fpath.name.rsplit(".", 1)[-1].lower() if "." in fpath.name else ""
+                        ctype = zipfile.ZIP_STORED if ext in ALREADY_COMPRESSED_EXTS else zipfile.ZIP_DEFLATED
+                        info = zipfile.ZipInfo.from_file(fpath, arcname=arcname)
+                        info.compress_type = ctype
+                        with zf.open(info, "w") as dest, fpath.open("rb") as src:
+                            while True:
+                                buf = src.read(256 * 1024)
+                                if not buf:
+                                    break
+                                dest.write(buf)
+                writer.finish()
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                pass
+
+        def _handle_raw_drive_upload(self, target: Path) -> bool:
+            try:
+                content_length = int(self.headers.get("Content-Length", "-1"))
+            except ValueError:
+                content_length = -1
+            if content_length < 0 or content_length > MAX_FILE_BYTES:
+                self._send_json({"error": "Invalid Content-Length"}, status=413, close=True)
+                return False
+            try:
+                with target.open("wb") as out:
+                    remaining = content_length
+                    while remaining > 0:
+                        chunk = self.rfile.read(min(256 * 1024, remaining))
+                        if not chunk:
+                            raise OSError("Incomplete upload")
+                        out.write(chunk)
+                        remaining -= len(chunk)
+                return True
+            except Exception:
+                try:
+                    target.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                return False
+
         def do_HEAD(self):
             if not limiter.allow(f"g:{self._client_ip()}", RATE_MAX_GENERAL):
                 self._send_json({"code": "rate-limited", "error": "Rate limit exceeded"}, status=429, close=True); return
@@ -881,10 +1540,73 @@ def make_handler(hub: LanRoomHub, limiter: SlidingRateLimiter, server_info: dict
         def do_GET(self):
             if not limiter.allow(f"g:{self._client_ip()}", RATE_MAX_GENERAL):
                 self._send_json({"code": "rate-limited", "error": "Rate limit exceeded"}, status=429, close=True); return
+            if not self._require_ip_allowed():
+                return
             parsed = urllib.parse.urlparse(self.path)
             qs = urllib.parse.parse_qs(parsed.query)
             if parsed.path == "/api/lan-info":
-                self._send_json(server_info); return
+                payload = dict(server_info)
+                payload["isHost"] = self._is_host_client()
+                payload["driveEnabled"] = bool(drive.list_roots())
+                payload["driveReadOnly"] = drive.read_only
+                self._send_json(payload); return
+            if parsed.path == "/api/drive/roots":
+                if not self._require_drive_auth(): return
+                self._send_json({
+                    "roots": drive.list_roots(),
+                    "isHost": self._is_host_client(),
+                    "readOnly": drive.read_only,
+                    "ipApprove": access.ip_approve_enabled,
+                }); return
+            if parsed.path == "/api/drive/files":
+                if not self._require_drive_auth(): return
+                vpath = (qs.get("path") or [""])[0]
+                query_str = (qs.get("q") or [""])[0]
+                listing = drive.list_entries(vpath, query_str)
+                if listing is None:
+                    self._send_json({"error": "Folder not found"}, status=404); return
+                raw_json = json.dumps(listing, separators=(",", ":")).encode("utf-8")
+                etag = f'"{hashlib.sha256(raw_json).hexdigest()[:16]}"'
+                if self.headers.get("If-None-Match") == etag:
+                    self.send_response(304)
+                    self._security_headers()
+                    self.send_header("ETag", etag)
+                    self.send_header("Cache-Control", "no-cache")
+                    self.end_headers()
+                    return
+                use_gz = "gzip" in (self.headers.get("Accept-Encoding") or "").lower() and len(raw_json) > 512
+                body_out = gzip.compress(raw_json, compresslevel=5) if use_gz else raw_json
+                self.send_response(200)
+                self._security_headers()
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("ETag", etag)
+                self.send_header("Cache-Control", "no-cache")
+                if use_gz:
+                    self.send_header("Content-Encoding", "gzip")
+                self.send_header("Content-Length", str(len(body_out)))
+                self.end_headers()
+                self.wfile.write(body_out)
+                return
+            if parsed.path == "/api/drive/download":
+                if not self._require_drive_auth(): return
+                res = drive.resolve_path((qs.get("path") or [""])[0])
+                if not res:
+                    self._send_json({"error": "File not found"}, status=404); return
+                self._serve_drive_file(res[2], inline=False); return
+            if parsed.path == "/api/drive/stream":
+                if not self._require_drive_auth(): return
+                res = drive.resolve_path((qs.get("path") or [""])[0])
+                if not res:
+                    self._send_json({"error": "File not found"}, status=404); return
+                self._serve_drive_file(res[2], inline=True); return
+            if parsed.path == "/api/drive/zip":
+                if not self._require_drive_auth(): return
+                vpath = (qs.get("path") or [""])[0]
+                self._serve_drive_zip(drive.collect_zip_items(None, vpath)); return
+            if parsed.path == "/api/drive/clients":
+                if not self._is_host_client():
+                    self._send_json({"error": "Host only"}, status=403, close=True); return
+                self._send_json(access.list_clients()); return
             if parsed.path == "/api/lan/peers":
                 self._send_json(hub.get_nearby(server_info["lanIp"], server_info["port"])); return
             if parsed.path == "/api/lan/rooms":
@@ -980,14 +1702,111 @@ def make_handler(hub: LanRoomHub, limiter: SlidingRateLimiter, server_info: dict
                 finally:
                     hub.mark_slot_done(room, tid, slot)
                 return
+            ua = self.headers.get("User-Agent", "")
+            if parsed.path == "/" and "curl" in ua.lower() and drive.list_roots():
+                if not self._require_drive_auth(): return
+                listing = drive.list_entries("")
+                lines = [e["path"] + ("/" if e["kind"] == "folder" else "") for e in (listing or {}).get("entries", [])]
+                txt = ("\n".join(lines) + ("\n" if lines else "")).encode("utf-8")
+                self.send_response(200)
+                self._security_headers()
+                self.send_header("Content-Type", "text/plain; charset=utf-8")
+                self.send_header("Content-Length", str(len(txt)))
+                self.end_headers()
+                self.wfile.write(txt)
+                return
+            if parsed.path not in ALLOWED_STATIC and not parsed.path.startswith("/api/") and drive.list_roots():
+                if not self._require_drive_auth(): return
+                raw_rel = urllib.parse.unquote(parsed.path.lstrip("/"))
+                res = drive.resolve_path(raw_rel)
+                if res and res[2].is_file():
+                    self._serve_drive_file(res[2], inline=False); return
             self._send_static(parsed.path)
 
         def do_POST(self):
             ip = self._client_ip()
             if not limiter.allow(f"g:{ip}", RATE_MAX_GENERAL):
                 self._send_json({"code": "rate-limited", "error": "Rate limit exceeded"}, status=429, close=True); return
+            if not self._require_ip_allowed():
+                return
             parsed = urllib.parse.urlparse(self.path)
             qs = urllib.parse.parse_qs(parsed.query)
+            if parsed.path == "/api/drive/roots":
+                if not self._is_host_client():
+                    self._send_json({"error": "Host only"}, status=403, close=True); return
+                body = self._read_json_body()
+                if body is None:
+                    self._send_json({"code": "bad-request", "error": "Invalid JSON object"}, status=400, close=True); return
+                action = str(body.get("action", "add"))
+                if action == "remove":
+                    ok = drive.remove_root(str(body.get("name", "")))
+                    if not ok:
+                        self._send_json({"error": "Root not found"}, status=404); return
+                    self._send_json({"ok": True, "roots": drive.list_roots()}); return
+                name, err = drive.add_root(str(body.get("path", "")))
+                if err:
+                    self._send_json({"error": err}, status=400); return
+                self._send_json({"ok": True, "name": name, "roots": drive.list_roots()}); return
+            if parsed.path == "/api/drive/clients/access":
+                if not self._is_host_client():
+                    self._send_json({"error": "Host only"}, status=403, close=True); return
+                body = self._read_json_body()
+                if body is None:
+                    self._send_json({"code": "bad-request", "error": "Invalid JSON object"}, status=400, close=True); return
+                if "ipApprove" in body:
+                    access.set_ip_approve(bool(body.get("ipApprove")))
+                if "ip" in body and "action" in body:
+                    if not access.set_client_status(str(body.get("ip", "")), str(body.get("action", ""))):
+                        self._send_json({"error": "Invalid IP or action"}, status=400); return
+                self._send_json({"ok": True, **access.list_clients()}); return
+            if parsed.path == "/api/drive/upload":
+                if not self._require_drive_auth(): return
+                folder_vpath = (qs.get("path") or [""])[0]
+                raw_name = (qs.get("name") or ["upload"])[0]
+                target, err = drive.prepare_upload_target(folder_vpath, raw_name, overwrite=False)
+                if err or not target:
+                    self._send_json({"error": err or "Upload failed"}, status=400, close=True); return
+                if not self._handle_raw_drive_upload(target):
+                    self._send_json({"error": "Upload interrupted"}, status=400, close=True); return
+                self._send_json({"ok": True, "name": target.name}); return
+            if parsed.path == "/api/drive/paste":
+                if not self._require_drive_auth(): return
+                body = self._read_json_body()
+                if body is None:
+                    self._send_json({"code": "bad-request", "error": "Invalid JSON object"}, status=400, close=True); return
+                text_val = str(body.get("text", ""))
+                if not text_val:
+                    self._send_json({"error": "Clipboard text is empty"}, status=400); return
+                folder_vpath = str(body.get("path", ""))
+                target, err = drive.prepare_upload_target(folder_vpath, "paste.txt", overwrite=False)
+                if err or not target:
+                    self._send_json({"error": err or "Could not save text"}, status=400); return
+                try:
+                    target.write_text(text_val, encoding="utf-8")
+                except OSError as exc:
+                    self._send_json({"error": f"Write failed: {exc.strerror or exc}"}, status=500); return
+                self._send_json({"ok": True, "name": target.name}); return
+            if parsed.path == "/api/drive/delete":
+                if not self._require_drive_auth(): return
+                body = self._read_json_body()
+                if body is None:
+                    self._send_json({"code": "bad-request", "error": "Invalid JSON object"}, status=400, close=True); return
+                paths = body.get("paths")
+                if not isinstance(paths, list) or not paths:
+                    self._send_json({"error": "No paths provided"}, status=400); return
+                deleted, errs = drive.delete_paths([str(x) for x in paths])
+                if deleted == 0 and errs:
+                    self._send_json({"error": errs[0], "deleted": 0}, status=400); return
+                self._send_json({"ok": True, "deleted": deleted, "errors": errs}); return
+            if parsed.path == "/api/drive/zip":
+                if not self._require_drive_auth(): return
+                body = self._read_json_body()
+                if body is None:
+                    self._send_json({"code": "bad-request", "error": "Invalid JSON object"}, status=400, close=True); return
+                paths = body.get("paths")
+                folder_vpath = str(body.get("path", ""))
+                items = drive.collect_zip_items(paths if isinstance(paths, list) and paths else None, folder_vpath)
+                self._serve_drive_zip(items); return
             if parsed.path == "/api/lan/presence/join":
                 body = self._read_json_body()
                 if body is None:
@@ -1153,6 +1972,63 @@ def make_handler(hub: LanRoomHub, limiter: SlidingRateLimiter, server_info: dict
                     self._send_json({"ok": True}, close=True)
                 return
             self._send_json({"error": "Not found"}, status=404, close=True)
+
+        def do_PUT(self):
+            if not limiter.allow(f"g:{self._client_ip()}", RATE_MAX_GENERAL):
+                self._send_json({"code": "rate-limited", "error": "Rate limit exceeded"}, status=429, close=True); return
+            if not self._require_ip_allowed():
+                return
+            if not self._require_drive_auth():
+                return
+            parsed = urllib.parse.urlparse(self.path)
+            raw_rel = urllib.parse.unquote(parsed.path.lstrip("/"))
+            if not raw_rel or raw_rel.startswith("api/"):
+                self._send_json({"error": "Invalid upload path"}, status=400, close=True); return
+            roots = drive.list_roots()
+            root_names = {r["name"] for r in roots}
+            parts = [p for p in raw_rel.replace("\\", "/").split("/") if p]
+            if not parts:
+                self._send_json({"error": "Missing filename"}, status=400, close=True); return
+            if parts[0] in root_names and len(parts) > 1:
+                folder_vp, rel_file = parts[0], "/".join(parts[1:])
+            else:
+                folder_vp, rel_file = "", "/".join(parts)
+            target, err = drive.prepare_upload_target(folder_vp, rel_file, overwrite=True)
+            if err or not target:
+                self._send_json({"error": err or "Upload failed"}, status=400, close=True); return
+            if not self._handle_raw_drive_upload(target):
+                self._send_json({"error": "Upload interrupted"}, status=400, close=True); return
+            msg = f"Uploaded {target.name}\n".encode("utf-8")
+            self.send_response(201)
+            self._security_headers()
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Length", str(len(msg)))
+            self.end_headers()
+            self.wfile.write(msg)
+
+        def do_DELETE(self):
+            if not limiter.allow(f"g:{self._client_ip()}", RATE_MAX_GENERAL):
+                self._send_json({"code": "rate-limited", "error": "Rate limit exceeded"}, status=429, close=True); return
+            if not self._require_ip_allowed():
+                return
+            if not self._require_drive_auth():
+                return
+            parsed = urllib.parse.urlparse(self.path)
+            raw_rel = urllib.parse.unquote(parsed.path.lstrip("/"))
+            if not raw_rel or raw_rel.startswith("api/"):
+                self._send_json({"error": "Invalid delete path"}, status=400, close=True); return
+            deleted, errs = drive.delete_paths([raw_rel])
+            if deleted > 0:
+                msg = f"Deleted {raw_rel}\n".encode("utf-8")
+                self.send_response(200)
+                self._security_headers()
+                self.send_header("Content-Type", "text/plain; charset=utf-8")
+                self.send_header("Content-Length", str(len(msg)))
+                self.end_headers()
+                self.wfile.write(msg)
+            else:
+                self._send_json({"error": errs[0] if errs else "Delete failed"}, status=404)
+
     return DirectDropHandler
 
 
@@ -1180,6 +2056,10 @@ def main() -> None:
     parser.add_argument("--no-browser", action="store_true")
     parser.add_argument("--pair-ttl", type=float, default=PAIR_TTL_SEC)
     parser.add_argument("--idle-timeout", type=float, default=IDLE_TIMEOUT_SEC)
+    parser.add_argument("--share", action="append", default=[], help="Local folder to share on LAN (repeatable)")
+    parser.add_argument("--drive-password", default="", help="Optional password for shared folder & CLI access")
+    parser.add_argument("--read-only", action="store_true", help="Disable uploads and deletes on shared folders")
+    parser.add_argument("--ip-approve", action="store_true", help="Require host approval before new LAN IPs can connect")
     args = parser.parse_args()
 
     lan_ip, port, os_name = detect_lan_ip(), find_open_port(args.port), platform.system()
@@ -1196,6 +2076,8 @@ def main() -> None:
     }
     hub = LanRoomHub(pair_ttl_sec=args.pair_ttl, idle_timeout_sec=args.idle_timeout)
     limiter = SlidingRateLimiter()
+    drive = SharedDriveManager(args.share, password=args.drive_password, read_only=args.read_only)
+    access = ClientAccessManager(ip_approve=args.ip_approve)
     stop_ev = threading.Event()
     start_background_tasks(hub, lan_ip, port, device_name, os_name, encrypted, stop_ev)
 
@@ -1205,10 +2087,14 @@ def main() -> None:
         if hasattr(ssl.TLSVersion, "TLSv1_3"):
             ssl_ctx.minimum_version = ssl.TLSVersion.TLSv1_3
         ssl_ctx.load_cert_chain(certfile=tls_files[0], keyfile=tls_files[1])
-    httpd = FastDualStackHTTPServer(port, make_handler(hub, limiter, server_info), ssl_context=ssl_ctx)
+    httpd = FastDualStackHTTPServer(port, make_handler(hub, limiter, server_info, drive, access), ssl_context=ssl_ctx)
 
     local_url = f"{proto}://127.0.0.1:{port}"
     print(f"DirectDrop ready!\n  This PC:  {local_url}\n  Phone/Wi-Fi: {server_info['lanUrl']}")
+    roots_now = drive.list_roots()
+    if roots_now:
+        print("  Shared Dirs: " + ", ".join(r["name"] for r in roots_now))
+        print(f"  CLI Upload : curl -T file.txt {server_info['lanUrl']}/file.txt")
     if not args.no_browser:
         threading.Timer(0.05, launch_desktop_window, args=(local_url,)).start()
     try: httpd.serve_forever()
