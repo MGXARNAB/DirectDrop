@@ -1,25 +1,17 @@
 #!/usr/bin/env python3
-"""
-DirectDrop v3 Desktop & Local-Network Engine (Zero External Dependencies)
-Security Architecture:
-- Fast direct HTTP streaming by default (optional --tls enables local TLS 1.3 when OpenSSL is available)
-- Zero-knowledge opaque relay: server NEVER sees filenames or plaintext bytes (/api/lan/stream carries only E2E AES-256-GCM frames)
-- Enforces No-Self-Join (rejects joiner matching room host deviceId with HTTP 403) and Host Reload Restore
-- Single-use pairing codes, 5-minute expiry, 5-attempt lockout, 30-second rotating QR nonces
-- Per-IP sliding-window rate limits, size/connection/room caps, 5-minute idle peer reaper
-- Strict static file whitelist with symlink & path-traversal rejection
-- Zero keys, pairing codes, tokens, or filenames logged
-"""
+"""DirectDrop local-network HTTP/SSE server and UDP discovery daemon."""
 
 import argparse, base64, collections, gzip, hashlib, hmac, json, mimetypes, os, platform
-import queue, re, secrets, shutil, socket, ssl, subprocess, tempfile, threading, time
+import queue, re, secrets, shutil, socket, ssl, struct, subprocess, tempfile, threading, time
 import urllib.parse, webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 ROOT_DIR = Path(__file__).resolve().parent.parent.resolve()
 UDP_PORT = 41876
-UDP_MAGIC = "DIRECTDROP_LAN_V3"
+UDP_MAGIC = "DIRECTDROP_LAN_V4"
+MULTICAST_GROUP = "224.0.0.167"
+MULTICAST_PORT = 53317
 
 PIPE_CHUNK_SIZE = 1024 * 1024
 PIPE_MAX_CHUNKS = 16
@@ -38,7 +30,9 @@ RATE_MAX_JOIN = 15
 ALLOWED_STATIC = {
     "/": ROOT_DIR / "index.html",
     "/index.html": ROOT_DIR / "index.html",
-    "/css/app.css": ROOT_DIR / "css" / "app.css",
+    "/css/tokens.css": ROOT_DIR / "css" / "tokens.css",
+    "/css/components.css": ROOT_DIR / "css" / "components.css",
+    "/css/layout.css": ROOT_DIR / "css" / "layout.css",
     "/js/boot.js": ROOT_DIR / "js" / "boot.js",
     "/js/app.js": ROOT_DIR / "js" / "app.js",
     "/js/env.js": ROOT_DIR / "js" / "env.js",
@@ -206,6 +200,7 @@ class LanRoomHub:
         self.tokens: dict[str, tuple[str, str]] = {}
         self.streams: dict[str, dict] = {}
         self.nearby: dict[str, dict] = {}
+        self.presence: dict[str, dict] = {}
 
     def authenticate_join(self, room_code: str, peer_id: str, role: str, device_id: str, host_session_id: str, qr_nonce: str, password: str, device_name: str = "LAN Device"):
         if not re.fullmatch(r"\d{6}", room_code):
@@ -286,7 +281,6 @@ class LanRoomHub:
                 else:
                     if not pass_ok:
                         return None, (403, "decrypt-failed", "Room passphrase did not match.")
-                    # Replace previous peer slot for this reconnecting device cleanly
                     for old_pid in [pid for pid, p in room["peers"].items() if p["device_id"] == safe_dev]:
                         old_p = room["peers"].pop(old_pid, None)
                         if old_p:
@@ -501,6 +495,104 @@ class LanRoomHub:
         with self.lock:
             self.streams.pop(f"{room_code}:{transfer_id}", None)
 
+    def register_presence(self, peer_id: str, device_id: str, name: str, device_type: str, os_name: str, browser: str) -> dict:
+        safe_pid = re.sub(r"[^a-zA-Z0-9_-]", "", peer_id)[:32]
+        safe_dev = re.sub(r"[^a-zA-Z0-9_-]", "", device_id)[:64]
+        if not safe_pid or len(safe_dev) < 8:
+            return None
+        safe_type = device_type if device_type in ("mobile", "desktop") else "desktop"
+        now = time.time()
+        with self.lock:
+            existing = self.presence.get(safe_pid)
+            q = existing["queue"] if existing else queue.Queue(maxsize=64)
+            self.presence[safe_pid] = {
+                "id": safe_pid,
+                "deviceId": safe_dev,
+                "name": sanitize_text(name, 48, "LAN Device"),
+                "deviceType": safe_type,
+                "os": sanitize_text(os_name, 24, ""),
+                "browser": sanitize_text(browser, 24, ""),
+                "queue": q,
+                "last_seen": now,
+            }
+            self._broadcast_presence_locked()
+            return self.presence[safe_pid]
+
+    def attach_presence_sse(self, peer_id: str) -> queue.Queue | None:
+        safe_pid = re.sub(r"[^a-zA-Z0-9_-]", "", peer_id)[:32]
+        with self.lock:
+            entry = self.presence.get(safe_pid)
+            if not entry:
+                return None
+            entry["last_seen"] = time.time()
+            snapshot = self._presence_snapshot_locked()
+            try: entry["queue"].put_nowait(("devices", snapshot))
+            except queue.Full: pass
+            return entry["queue"]
+
+    def remove_presence(self, peer_id: str) -> None:
+        safe_pid = re.sub(r"[^a-zA-Z0-9_-]", "", peer_id)[:32]
+        with self.lock:
+            if self.presence.pop(safe_pid, None) is not None:
+                self._broadcast_presence_locked()
+
+    def touch_presence(self, peer_id: str) -> None:
+        safe_pid = re.sub(r"[^a-zA-Z0-9_-]", "", peer_id)[:32]
+        with self.lock:
+            entry = self.presence.get(safe_pid)
+            if entry:
+                entry["last_seen"] = time.time()
+
+    def send_presence_invite(self, from_peer: str, to_peer: str, room_code: str, qr_nonce: str = "") -> bool:
+        if not re.fullmatch(r"\d{6}", room_code):
+            return False
+        with self.lock:
+            sender = self.presence.get(from_peer)
+            target = self.presence.get(to_peer)
+            if not sender or not target:
+                return False
+            sender["last_seen"] = time.time()
+            payload = {
+                "fromPeer": sender["id"],
+                "fromDeviceId": sender["deviceId"],
+                "fromName": sender["name"],
+                "fromType": sender["deviceType"],
+                "roomCode": room_code,
+                "qrNonce": str(qr_nonce or "")[:64],
+            }
+            try:
+                target["queue"].put_nowait(("invite", payload))
+                return True
+            except queue.Full:
+                return False
+
+    def list_presence_devices(self) -> list[dict]:
+        with self.lock:
+            return self._presence_snapshot_locked()
+
+    def _presence_snapshot_locked(self) -> list[dict]:
+        now = time.time()
+        stale = [pid for pid, p in self.presence.items() if now - p["last_seen"] > 60.0]
+        for pid in stale:
+            self.presence.pop(pid, None)
+        return [
+            {
+                "id": p["id"],
+                "deviceId": p["deviceId"],
+                "name": p["name"],
+                "deviceType": p["deviceType"],
+                "os": p["os"],
+                "browser": p["browser"],
+            }
+            for p in self.presence.values()
+        ]
+
+    def _broadcast_presence_locked(self) -> None:
+        snap = self._presence_snapshot_locked()
+        for p in self.presence.values():
+            try: p["queue"].put_nowait(("devices", snap))
+            except queue.Full: pass
+
     def update_nearby(self, src_ip: str, info: dict) -> None:
         try:
             port = int(info.get("port", 0))
@@ -546,51 +638,75 @@ class LanRoomHub:
             return out
 
 def start_background_tasks(hub: LanRoomHub, ip: str, port: int, device_name: str, os_name: str, encrypted: bool, stop_ev: threading.Event):
-    beacon = json.dumps({"magic": UDP_MAGIC, "name": device_name, "os": os_name, "port": port, "encrypted": encrypted}).encode("utf-8")
+    beacon = json.dumps({
+        "magic": UDP_MAGIC, "alias": device_name, "name": device_name,
+        "os": os_name, "deviceType": "desktop", "port": port,
+        "protocol": "https" if encrypted else "http", "encrypted": encrypted,
+    }).encode("utf-8")
+
     def broadcaster():
         try:
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
                 s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+                try: s.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 2)
+                except OSError: pass
                 while not stop_ev.is_set():
-                    targets = ["255.255.255.255"]
+                    targets = [("255.255.255.255", UDP_PORT), (MULTICAST_GROUP, MULTICAST_PORT)]
                     parts = ip.split(".")
                     if len(parts) == 4 and parts[0] != "127":
-                        targets.append(f"{parts[0]}.{parts[1]}.{parts[2]}.255")
-                    for bcast_ip in targets:
-                        try: s.sendto(beacon, (bcast_ip, UDP_PORT))
+                        targets.append((f"{parts[0]}.{parts[1]}.{parts[2]}.255", UDP_PORT))
+                    for dst in targets:
+                        try: s.sendto(beacon, dst)
                         except OSError: pass
-                    stop_ev.wait(2.5)
+                    stop_ev.wait(3.0)
         except OSError: pass
-    def listener():
+
+    def _listen_udp(listen_port: int, multicast_group: str | None = None):
         try:
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
                 s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
                 try: s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
                 except (AttributeError, OSError): pass
-                s.bind(("", UDP_PORT))
                 s.settimeout(1.0)
+                s.bind(("", listen_port))
+                if multicast_group:
+                    try:
+                        mreq = struct.pack("4s4s", socket.inet_aton(multicast_group), socket.inet_aton("0.0.0.0"))
+                        s.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, mreq)
+                    except OSError: pass
                 while not stop_ev.is_set():
                     try:
-                        data, addr = s.recvfrom(1024)
-                        msg = json.loads(data.decode("utf-8"))
-                        if msg.get("magic") == UDP_MAGIC and addr and addr[0]:
-                            hub.update_nearby(addr[0], msg)
+                        data, addr = s.recvfrom(2048)
+                        msg = json.loads(data.decode("utf-8", errors="ignore"))
+                        if isinstance(msg, dict) and addr and addr[0]:
+                            if msg.get("magic") == UDP_MAGIC:
+                                hub.update_nearby(addr[0], msg)
+                            elif msg.get("alias") and msg.get("port"):
+                                # Interoperate with LocalSend v2 multicast announcements on 224.0.0.167:53317
+                                hub.update_nearby(addr[0], {
+                                    "name": f"{msg.get('alias')} (LocalSend)",
+                                    "os": msg.get("deviceModel") or msg.get("deviceType") or "LocalSend",
+                                    "port": msg.get("port"),
+                                    "encrypted": msg.get("protocol") == "https",
+                                })
                     except (socket.timeout, ValueError, OSError):
                         continue
         except OSError: pass
+
     def idle_reaper():
-        step = min(15.0, max(0.25, hub.idle_timeout_sec / 2.0))
         while not stop_ev.is_set():
+            stop_ev.wait(15.0)
             hub.reap_idle_peers()
-            stop_ev.wait(step)
+
     threading.Thread(target=broadcaster, daemon=True).start()
-    threading.Thread(target=listener, daemon=True).start()
+    threading.Thread(target=_listen_udp, args=(UDP_PORT, None), daemon=True).start()
+    threading.Thread(target=_listen_udp, args=(MULTICAST_PORT, MULTICAST_GROUP), daemon=True).start()
     threading.Thread(target=idle_reaper, daemon=True).start()
 
 
 
 class StaticAssetCache:
-    """Thread-safe mtime-aware in-memory static cache with pre-compressed gzip and ETag."""
+    """In-memory static asset cache keyed by mtime with gzip and ETag."""
     def __init__(self) -> None:
         self.lock = threading.Lock()
         self.entries: dict[Path, tuple[int, int, bytes, bytes, str, str]] = {}
@@ -616,7 +732,7 @@ class StaticAssetCache:
 
 
 class FastDualStackHTTPServer(ThreadingHTTPServer):
-    """Dual-stack (IPv6 + IPv4) ThreadingHTTPServer that runs TLS handshakes inside worker threads."""
+    """Dual-stack ThreadingHTTPServer; defers TLS handshake to worker threads."""
     allow_reuse_address = True
     daemon_threads = True
     request_queue_size = 64
@@ -773,6 +889,33 @@ def make_handler(hub: LanRoomHub, limiter: SlidingRateLimiter, server_info: dict
                 self._send_json(hub.get_nearby(server_info["lanIp"], server_info["port"])); return
             if parsed.path == "/api/lan/rooms":
                 self._send_json(hub.list_open_rooms()); return
+            if parsed.path == "/api/lan/presence":
+                self._send_json(hub.list_presence_devices()); return
+            if parsed.path == "/api/lan/presence/events":
+                peer = (qs.get("peer") or [""])[0]
+                q = hub.attach_presence_sse(peer)
+                if q is None:
+                    self._send_json({"error": "Not registered"}, status=404, close=True); return
+                self.send_response(200)
+                self._security_headers()
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Cache-Control", "no-cache")
+                self.send_header("Connection", "close")
+                self.close_connection = True
+                self.end_headers()
+                try:
+                    while True:
+                        try:
+                            event, data = q.get(timeout=15.0)
+                            hub.touch_presence(peer)
+                            self.wfile.write(f"event: {event}\ndata: {json.dumps(data)}\n\n".encode("utf-8"))
+                            self.wfile.flush()
+                        except queue.Empty:
+                            hub.touch_presence(peer)
+                            self.wfile.write(b": keepalive\n\n"); self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError, OSError): pass
+                finally: hub.remove_presence(peer)
+                return
             if parsed.path == "/api/lan/events":
                 room, peer, token = (qs.get("room") or [""])[0], (qs.get("peer") or [""])[0], (qs.get("token") or [""])[0]
                 q = hub.attach_sse(room, peer, token)
@@ -845,6 +988,33 @@ def make_handler(hub: LanRoomHub, limiter: SlidingRateLimiter, server_info: dict
                 self._send_json({"code": "rate-limited", "error": "Rate limit exceeded"}, status=429, close=True); return
             parsed = urllib.parse.urlparse(self.path)
             qs = urllib.parse.parse_qs(parsed.query)
+            if parsed.path == "/api/lan/presence/join":
+                body = self._read_json_body()
+                if body is None:
+                    self._send_json({"code": "bad-request", "error": "Invalid JSON object"}, status=400, close=True); return
+                entry = hub.register_presence(
+                    str(body.get("peer", "")), str(body.get("deviceId", "")),
+                    str(body.get("name", "LAN Device")), str(body.get("deviceType", "desktop")),
+                    str(body.get("os", "")), str(body.get("browser", "")),
+                )
+                if not entry:
+                    self._send_json({"code": "bad-request", "error": "Invalid presence payload"}, status=400, close=True); return
+                self._send_json({"ok": True, "devices": hub.list_presence_devices()}); return
+            if parsed.path == "/api/lan/presence/invite":
+                body = self._read_json_body()
+                if body is None:
+                    self._send_json({"code": "bad-request", "error": "Invalid JSON object"}, status=400, close=True); return
+                ok = hub.send_presence_invite(
+                    str(body.get("fromPeer", "")), str(body.get("toPeer", "")),
+                    str(body.get("roomCode", "")), str(body.get("qrNonce", "")),
+                )
+                if not ok:
+                    self._send_json({"error": "Target device offline"}, status=404); return
+                self._send_json({"ok": True}); return
+            if parsed.path == "/api/lan/presence/leave":
+                peer = (qs.get("peer") or [""])[0]
+                if peer: hub.remove_presence(peer)
+                self._send_json({"ok": True}); return
             if parsed.path == "/api/lan/join":
                 if not limiter.allow(f"join:{ip}", RATE_MAX_JOIN):
                     self._send_json({"code": "too-many-attempts", "error": "Too many join requests."}, status=429, close=True); return
@@ -962,7 +1132,7 @@ def make_handler(hub: LanRoomHub, limiter: SlidingRateLimiter, server_info: dict
                     if remaining > 0:
                         st["canceled"].set()
                 finally:
-                    # Never drop the EOF sentinel on slow Wi-Fi receivers; keep retrying while receiver drains
+                    # Retry EOF enqueue while slow receivers drain their queue
                     eof_deadline = time.monotonic() + 60.0
                     for slot in st["slots"].values():
                         if not slot["claimed"] or slot["done"]:
@@ -973,7 +1143,7 @@ def make_handler(hub: LanRoomHub, limiter: SlidingRateLimiter, server_info: dict
                                 break
                             except queue.Full:
                                 continue
-                    # Wait for receiver socket to finish flushing queued chunks before telling sender "Sent"
+                    # Wait for receivers to flush queued chunks before replying 200 to sender
                     if not st["canceled"].is_set():
                         for slot in active_slots:
                             slot["done_ev"].wait(timeout=60.0)
