@@ -6,13 +6,27 @@
 
 <p>
   <a href="https://github.com/MGXARNAB/DirectDrop/releases/latest">
-    <img src="https://img.shields.io/badge/Release-v2.1.1-3DDC84?style=flat-square" alt="Release v2.1.1" />
+    <img src="https://img.shields.io/badge/Release-v2.1.1-3DDC84?style=for-the-badge&logo=github&logoColor=black" alt="Release v2.1.1" />
   </a>
   <a href="https://mgxarnab.github.io/DirectDrop/">
-    <img src="https://img.shields.io/badge/Web%20UI-Desktop-005F94?style=flat-square" alt="Desktop Web UI" />
+    <img src="https://img.shields.io/badge/Web%20UI-Launch-005F94?style=for-the-badge&logo=githubpages&logoColor=white" alt="Launch Web UI" />
   </a>
   <a href="LICENSE">
-    <img src="https://img.shields.io/badge/License-GPL--3.0-2E7D32?style=flat-square" alt="License: GPL-3.0" />
+    <img src="https://img.shields.io/badge/License-GPL--3.0-2E7D32?style=for-the-badge&logo=gnu&logoColor=white" alt="License: GPL-3.0" />
+  </a>
+</p>
+
+<p>
+  <a href="https://github.com/MGXARNAB/DirectDrop/releases/latest">
+    <img src="https://img.shields.io/badge/Android-~346%20KB-3DDC84?style=flat-square&logo=android&logoColor=black" alt="Android APK ~346 KB" />
+  </a>
+  <img src="https://img.shields.io/badge/Linux-Desktop-FCC624?style=flat-square&logo=linux&logoColor=black" alt="Linux Desktop" />
+  <img src="https://img.shields.io/badge/Windows-Desktop-0078D6?style=flat-square&logo=windows&logoColor=white" alt="Windows Desktop" />
+  <a href="desktop/run.py">
+    <img src="https://img.shields.io/badge/Python-3.8%2B-3776AB?style=flat-square&logo=python&logoColor=white" alt="Python 3.8+" />
+  </a>
+  <a href="#why-local-only">
+    <img src="https://img.shields.io/badge/Local%20LAN-No%20Cloud-6A1B9A?style=flat-square" alt="Local LAN Only" />
   </a>
 </p>
 
@@ -20,76 +34,72 @@
 
 ---
 
-<h2>How to Run</h2>
+## How to Run
 
-<h3>Android (Native App)</h3>
+### Android (Native App)
 
-<ol>
-  <li>Download <code>DirectDrop-v2.1.1.apk</code> (~346 KB) from <a href="https://github.com/MGXARNAB/DirectDrop/releases/latest">Releases</a>.</li>
-  <li>Install the APK (uninstall older debug builds first).</li>
-  <li>Connect to Wi-Fi or a hotspot and open the app.</li>
-</ol>
+1. Download `DirectDrop-v2.1.1.apk` (~346 KB) from [GitHub Releases](https://github.com/MGXARNAB/DirectDrop/releases/latest).
+2. Install the APK (uninstall older debug builds first).
+3. Connect to Wi-Fi or a hotspot and open the app.
 
-<h3>Linux / macOS (Desktop Only)</h3>
+### Linux / macOS (Desktop Only)
 
-<pre><code>git clone https://github.com/MGXARNAB/DirectDrop.git
+```bash
+git clone https://github.com/MGXARNAB/DirectDrop.git
 cd DirectDrop
 chmod +x desktop/launch-linux.sh
-./desktop/launch-linux.sh</code></pre>
+./desktop/launch-linux.sh
+```
 
-<h3>Windows 10 / 11 (Desktop Only)</h3>
+### Windows 10 / 11 (Desktop Only)
 
-<ol>
-  <li>Install <a href="https://www.python.org/downloads/">Python 3.8+</a> with <strong>Add Python to PATH</strong> enabled.</li>
-  <li>Download the repo or <code>DirectDrop-PC-v2.1.1.zip</code> from Releases and run <code>desktop\launch-windows.bat</code> (or <code>python desktop\run.py</code>).</li>
-</ol>
+1. Install [Python 3.8+](https://www.python.org/downloads/) with **Add Python to PATH** checked.
+2. Clone the repo (or extract `DirectDrop-PC-v2.1.1-v6.zip` from Releases).
+3. Run `desktop\launch-windows.bat` (or `python desktop\run.py`).
 
-<p>By default, <code>desktop/run.py</code> starts the local LAN server on port <code>8765</code> and opens the desktop Web UI in a chromeless browser window. The <a href="https://mgxarnab.github.io/DirectDrop/">GitHub Pages UI</a> also auto-detects a running local desktop server on port <code>8765</code>. Mobile devices are redirected to use the native Android app.</p>
+By default, `desktop/run.py` starts the LAN server on port `8765` and opens the desktop Web UI in a chromeless browser window. The [GitHub Pages UI](https://mgxarnab.github.io/DirectDrop/) auto-detects a running local desktop server on port `8765`. Mobile browsers and Termux are blocked on the PC version and pointed to the native Android app.
 
-<h2>CLI Options (<code>desktop/run.py</code>)</h2>
+## CLI Options (`desktop/run.py`)
 
-<table>
-  <thead>
-    <tr>
-      <th>Flag</th>
-      <th>Effect</th>
-    </tr>
-  </thead>
-  <tbody>
-    <tr><td><code>--fullscreen</code></td><td>Open directly in edge-to-edge fullscreen (<code>F11</code> toggles anytime).</td></tr>
-    <tr><td><code>--browser</code></td><td>Open in a normal browser tab instead of an app window.</td></tr>
-    <tr><td><code>--headless</code></td><td>Run server and LAN discovery in the terminal with no UI window.</td></tr>
-    <tr><td><code>--tk</code></td><td>Launch the optional Tkinter window instead of the Web UI.</td></tr>
-    <tr><td><code>--port &lt;n&gt;</code></td><td>Use a custom HTTP port (default: <code>8765</code>).</td></tr>
-    <tr><td><code>--share &lt;dir&gt;</code></td><td>Add a shared folder on startup (repeatable).</td></tr>
-    <tr><td><code>--drive-password &lt;pw&gt;</code></td><td>Require a password for shared folders and <code>curl</code> routes.</td></tr>
-    <tr><td><code>--pin &lt;code&gt;</code></td><td>Require a Receive PIN before accepting incoming transfers.</td></tr>
-    <tr><td><code>--read-only</code></td><td>Disable uploads, clipboard pastes, and deletes in shared folders.</td></tr>
-    <tr><td><code>--ip-approve</code></td><td>Require manual Allow/Block approval for LAN browser clients.</td></tr>
-  </tbody>
-</table>
+| Flag | Effect |
+| --- | --- |
+| `--fullscreen` | Open directly in edge-to-edge fullscreen (`F11` toggles anytime). |
+| `--browser` | Open in a normal browser tab instead of an app window. |
+| `--headless` | Run the server and LAN discovery in the terminal with no UI window. |
+| `--tk` | Launch the optional Tkinter control window instead of the Web UI. |
+| `--port <n>` | Use a custom HTTP port (default: `8765`). |
+| `--share <dir>` | Add a shared folder on startup (repeatable). |
+| `--drive-password <pw>` | Require a password for shared folders and `curl` routes. |
+| `--pin <code>` | Require a Receive PIN before accepting incoming transfers. |
+| `--read-only` | Disable uploads, clipboard pastes, and deletes in shared folders. |
+| `--ip-approve` | Require manual Allow/Block approval for LAN browser clients. |
 
-<h2>Features</h2>
+Example:
 
-<ul>
-  <li><strong>Cross-Connect:</strong> Native Android app, desktop PC Web UI/server, and <code>curl</code> CLI work together over the same Wi-Fi or hotspot.</li>
-  <li><strong>LAN Discovery:</strong> UDP broadcast (<code>41876</code>), multicast (<code>224.0.0.167:53317</code>), and a <code>/24</code> HTTP subnet scan fallback.</li>
-  <li><strong>Local Access Controls:</strong> Receive PIN / passcode (inspired by LocalSend), Accept/Decline prompts with per-file selection, Quick Save (<code>off</code> / <code>trusted</code> / <code>all</code>), QR pairing, shared folder password, read-only mode, and IP approval. Built for trusted local networks and personal hotspots.</li>
-  <li><strong>Shared Folders &amp; Streaming:</strong> Multi-root folder sharing, search, file type filters, HTTP <code>206 Partial Content</code> video/audio playback, on-the-fly streaming ZIP downloads, drag-and-drop uploads, clipboard paste, and <code>curl</code> <code>GET</code> / <code>PUT</code> / <code>DELETE</code>.</li>
-  <li><strong>Desktop Fullscreen Mode:</strong> Edge-to-edge fullscreen toggle (<code>F11</code>) in both local and GitHub Pages modes.</li>
-</ul>
+```bash
+python3 desktop/run.py --share ~/Downloads --pin 2468 --ip-approve
+```
 
-<h2>Why Local-Only?</h2>
+## Features
 
-<p>Cross-network P2P transfers (mobile data to Wi-Fi) need TURN relay servers to get past carrier firewalls and CGNAT, and running reliable TURN servers costs money. Rather than shipping an unreliable internet mode or paying for relays, DirectDrop stays free and local-only at full Wi-Fi/Ethernet speed.</p>
+- **Cross-Connect:** Native Android app, desktop PC Web UI/server, and `curl` CLI speak the same local protocol over Wi-Fi or hotspot.
+- **LAN Discovery:** UDP broadcast (`41876`), multicast (`224.0.0.167:53317`), and a `/24` HTTP subnet scan fallback.
+- **Local Security Controls:** Receive PIN / passcode (inspired by LocalSend), manual Accept/Decline prompts with selective file acceptance, Quick Save (`off` / `trusted` / `all`), QR code pairing, shared folder password, read-only mode, and IP approval. Built for trusted local networks and personal hotspots.
+- **Shared Folders & Streaming:** Multi-root folder sharing, search, file type filters, HTTP `206 Partial Content` media playback, on-the-fly streaming ZIP downloads, drag-and-drop uploads, clipboard paste, and `curl` `GET` / `PUT` / `DELETE`.
+- **Desktop Fullscreen & Auto-Detect:** Edge-to-edge fullscreen (`F11`) and automatic local server detection from GitHub Pages.
 
-<h2>Repository Structure</h2>
+## Why Local-Only?
 
-<pre><code>DirectDrop/
+Cross-network P2P transfers (mobile data to Wi-Fi) need TURN relay servers to get past carrier firewalls and CGNAT, and running reliable TURN relays costs money. I don't have the budget for TURN servers right now and don't expect donations, so DirectDrop stays free and local-only at Wi-Fi/Ethernet speed.
+
+## Repository Structure
+
+```text
+DirectDrop/
 ├── android/               # Native Android app (Java / Android SDK)
-├── desktop/               # Desktop LAN server &amp; Web UI (Python 3.8+)
+├── desktop/               # Desktop LAN server & Web UI (Python 3.8+)
 │   ├── directdrop_pc/     # HTTP server, discovery, drive, transfers, optional Tk UI
-│   ├── web/               # Split Web UI (index.html, style.css, app.js, manifest)
+│   ├── web/               # Split Web UI (index.html, style.css, app.js, manifest.webmanifest)
 │   ├── tests/             # Automated test suite
 │   ├── run.py
 │   ├── launch-linux.sh
@@ -99,23 +109,20 @@ chmod +x desktop/launch-linux.sh
 ├── app.js
 ├── manifest.webmanifest
 ├── LICENSE
-└── README.md</code></pre>
+└── README.md
+```
 
-<h2>Changelog</h2>
+## Changelog
 
-<ul>
-  <li><strong>v2.1.1:</strong> Native Android APK (~346 KB), desktop-only Python server + split Web UI (<code>index.html</code>, <code>style.css</code>, <code>app.js</code>), auto desktop server detection, fullscreen mode, Receive PIN, selective file accept, and multicast/chunked-upload fixes.</li>
-  <li><strong>v2.0.0:</strong> Multi-root shared folders, recursive search, HTTP 206 media streaming, streaming ZIP downloads, drag-and-drop uploads, clipboard paste, <code>curl</code> CLI, password auth, read-only mode, and IP approval.</li>
-  <li><strong>v1.4.1:</strong> Live Wi-Fi device discovery, device renaming, and 1-tap connect invites.</li>
-</ul>
+- **v2.1.1:** Native Android APK (~346 KB), desktop-only Python server + split Web UI (`index.html`, `style.css`, `app.js`), GitHub avatar link, auto desktop server detection, fullscreen mode, Receive PIN, selective file accept, and multicast/chunked-upload fixes.
+- **v2.0.0:** Multi-root shared folders, recursive search, HTTP 206 media streaming, streaming ZIP downloads, drag-and-drop uploads, clipboard paste, `curl` CLI, password auth, read-only mode, and IP approval.
+- **v1.4.1:** Live Wi-Fi device discovery, device renaming, and 1-tap connect invites.
 
-<h2>Credits</h2>
+## Credits
 
-<ul>
-  <li><strong><a href="https://github.com/Cyberkillert/SpotCast">SpotCast</a> &amp; <a href="https://github.com/matan-h/Transfer">matan-h/Transfer</a>:</strong> Shared folder browsing, HTTP 206 streaming, streaming ZIP downloads, IP approval, password auth, clipboard paste, and <code>curl</code> CLI.</li>
-  <li><strong><a href="https://github.com/localsend/localsend">LocalSend</a>:</strong> Inspiration for LAN discovery, selective file acceptance, Quick Save, and Receive PIN / passcode protection.</li>
-</ul>
+- **[SpotCast](https://github.com/Cyberkillert/SpotCast) & [matan-h/Transfer](https://github.com/matan-h/Transfer):** Shared folder browsing, HTTP 206 streaming, streaming ZIP downloads, IP approval, password protection, clipboard paste, and `curl` CLI.
+- **[LocalSend](https://github.com/localsend/localsend):** Inspiration for LAN discovery, selective file acceptance, Quick Save, and Receive PIN / passcode protection.
 
-<h2>License</h2>
+## License
 
-<p>Licensed under <a href="LICENSE">GPL-3.0</a>.</p>
+Licensed under [GPL-3.0](LICENSE).
