@@ -1,10 +1,8 @@
-<div align="center">
+<h1 align="center">DirectDrop</h1>
 
-<h1>DirectDrop</h1>
+<p align="center">Local Wi-Fi and hotspot file sharing and media streaming between Android and desktop PCs (Linux, Windows, macOS). No cloud uploads, no external Python packages.</p>
 
-<p>Local Wi-Fi and hotspot file sharing and media streaming between Android and desktop PCs (Linux, Windows, macOS). No cloud uploads, no external Python packages.</p>
-
-<p>
+<p align="center">
   <a href="https://github.com/MGXARNAB/DirectDrop/releases/latest">
     <img src="https://img.shields.io/badge/Release-v2.1.2-3DDC84?style=for-the-badge&logo=github&logoColor=black" alt="Release v2.1.2" />
   </a>
@@ -16,9 +14,9 @@
   </a>
 </p>
 
-<p>
+<p align="center">
   <a href="https://github.com/MGXARNAB/DirectDrop/releases/latest">
-    <img src="https://img.shields.io/badge/Android-~346%20KB-3DDC84?style=flat-square&logo=android&logoColor=black" alt="Android APK ~346 KB" />
+    <img src="https://img.shields.io/badge/Android-Native%20APK-3DDC84?style=flat-square&logo=android&logoColor=black" alt="Android Native APK" />
   </a>
   <img src="https://img.shields.io/badge/Linux-Desktop-FCC624?style=flat-square&logo=linux&logoColor=black" alt="Linux Desktop" />
   <img src="https://img.shields.io/badge/Windows-Desktop-0078D6?style=flat-square&logo=windows&logoColor=white" alt="Windows Desktop" />
@@ -30,22 +28,20 @@
   </a>
 </p>
 
-</div>
-
 ---
 
 ## How to Run
 
 ### Android (Native App)
 
-1. Download `DirectDrop-v2.1.2.apk` (~346 KB) from [GitHub Releases](https://github.com/MGXARNAB/DirectDrop/releases/latest).
+1. Download `DirectDrop-v2.1.2.apk` from [GitHub Releases](https://github.com/MGXARNAB/DirectDrop/releases/latest).
 2. Install the APK (uninstall older debug builds first).
 3. Connect to Wi-Fi or a hotspot and open the app.
 
 ### Linux / macOS (Desktop Only)
 
 ```bash
-git clone https://github.com/MGXARNAB/DirectDrop.git
+git clone [https://github.com/MGXARNAB/DirectDrop.git](https://github.com/MGXARNAB/DirectDrop.git)
 cd DirectDrop
 chmod +x desktop/launch-linux.sh
 ./desktop/launch-linux.sh
@@ -54,10 +50,10 @@ chmod +x desktop/launch-linux.sh
 ### Windows 10 / 11 (Desktop Only)
 
 1. Install [Python 3.8+](https://www.python.org/downloads/) with **Add Python to PATH** checked.
-2. Clone the repo (or extract `DirectDrop-PC-v2.1.2-v6.zip` from Releases).
+2. Clone the repo or extract `DirectDrop-PC-v2.1.2.zip` from Releases.
 3. Run `desktop\launch-windows.bat` (or `python desktop\run.py`).
 
-By default, `desktop/run.py` starts the LAN server on port `8765` and opens the desktop Web UI in a chromeless browser window. The [GitHub Pages UI](https://mgxarnab.github.io/DirectDrop/) auto-detects a running local desktop server on port `8765`. Mobile browsers and Termux are blocked on the PC version and pointed to the native Android app.
+By default, `desktop/run.py` starts the LAN server on port `8765` and opens the desktop Web UI in a chromeless browser window. The [GitHub Pages UI](https://mgxarnab.github.io/DirectDrop/) auto-detects a running local desktop server on port `8765`. Mobile browsers and Termux are redirected to use the native Android app.
 
 ## CLI Options (`desktop/run.py`)
 
@@ -73,8 +69,6 @@ By default, `desktop/run.py` starts the LAN server on port `8765` and opens the 
 | `--pin <code>` | Require a Receive PIN before accepting incoming transfers. |
 | `--read-only` | Disable uploads, clipboard pastes, and deletes in shared folders. |
 | `--ip-approve` | Require manual Allow/Block approval for LAN browser clients. |
-
-Example:
 
 ```bash
 python3 desktop/run.py --share ~/Downloads --pin 2468 --ip-approve
@@ -96,25 +90,23 @@ Cross-network P2P transfers (mobile data to Wi-Fi) need TURN relay servers to ge
 
 ```text
 DirectDrop/
+├── .github/workflows/     # GitHub Pages deploy workflow
 ├── android/               # Native Android app (Java / Android SDK)
 ├── desktop/               # Desktop LAN server & Web UI (Python 3.8+)
 │   ├── directdrop_pc/     # HTTP server, discovery, drive, transfers, optional Tk UI
-│   ├── web/               # Split Web UI (index.html, style.css, app.js, manifest.webmanifest)
+│   ├── web/               # Split Web UI (index.html, style.css, app.js, manifest, avatar)
 │   ├── tests/             # Automated test suite
 │   ├── run.py
 │   ├── launch-linux.sh
 │   └── launch-windows.bat
-├── index.html             # GitHub Pages entry (desktop-only Web UI)
-├── style.css
-├── app.js
-├── manifest.webmanifest
 ├── LICENSE
 └── README.md
 ```
 
 ## Changelog
 
-- **v2.1.2:** Native Android APK (~346 KB), desktop-only Python server + split Web UI (`index.html`, `style.css`, `app.js`), GitHub avatar link, auto desktop server detection, fullscreen mode, Receive PIN, selective file accept, and multicast/chunked-upload fixes.
+- **v2.1.2:** Pipelined Android transfer engine with 512 KB TCP buffers and WakeLock/WifiLock during transfers, Monet dynamic status indicator, DirectStream duplicate-list fix, `Mb/s` speed display, local `avatar.png` support, and desktop-only split PC Web UI.
+- **v2.1.1:** Native Android APK, desktop Python server + fullscreen Web UI, auto desktop server detection, Receive PIN, selective file accept, and multicast/chunked-upload fixes.
 - **v2.0.0:** Multi-root shared folders, recursive search, HTTP 206 media streaming, streaming ZIP downloads, drag-and-drop uploads, clipboard paste, `curl` CLI, password auth, read-only mode, and IP approval.
 - **v1.4.1:** Live Wi-Fi device discovery, device renaming, and 1-tap connect invites.
 
