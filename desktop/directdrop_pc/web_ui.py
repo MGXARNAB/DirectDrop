@@ -2,16 +2,17 @@
 
 from __future__ import annotations
 
-import os
 import pathlib
 
 
-def _web_dir() -> pathlib.Path:
-    return pathlib.Path(__file__).resolve().parent.parent / "web"
-
-
 def get_web_asset(filename: str) -> bytes:
-    p = _web_dir() / filename
-    if p.is_file():
-        return p.read_bytes()
+    pkg_parent = pathlib.Path(__file__).resolve().parent.parent
+    candidates = [
+        pkg_parent / "web" / filename,
+        pkg_parent / filename,
+        pkg_parent.parent / filename,
+    ]
+    for p in candidates:
+        if p.is_file():
+            return p.read_bytes()
     return b""

@@ -78,7 +78,9 @@ class TransferItem:
     session_key: Optional[bytes] = None
     remote_offer_id: Optional[str] = None
     supplied_pin: str = ""
+    pin_required: bool = False
     accepted_indices: Optional[List[int]] = None
+    cleanup_paths: List[str] = field(default_factory=list)
     canceled: threading.Event = field(default_factory=threading.Event)
     decision_event: threading.Event = field(default_factory=threading.Event)
     created_at: float = field(default_factory=time.time)
@@ -104,6 +106,51 @@ class TransferItem:
         if self.total_bytes <= 0:
             return 0
         return min(100, int((self.transferred_bytes * 100) / self.total_bytes))
+
+    def cleanup_staged(self) -> None:
+        for cp in self.cleanup_paths:
+            try:
+                if os.path.isfile(cp):
+                    os.remove(cp)
+                parent = os.path.dirname(cp)
+                if parent and os.path.isdir(parent) and not os.listdir(parent):
+                    os.rmdir(parent)
+            except OSError:
+                pass
+        self.cleanup_paths.clear()
+
+    def to_dict(self) -> dict:
+        return {
+            "id": self.id,
+            "direction": self.direction,
+            "peerName": self.peer_name,
+            "peerDeviceId": self.peer_device_id,
+            "peerBaseUrl": self.peer_base_url,
+            "title": self.display_title,
+            "totalBytes": self.total_bytes,
+            "transferredBytes": self.transferred_bytes,
+            "percent": self.percent,
+            "speedBps": self.speed_bps if self.state == "TRANSFERRING" else 0,
+            "completedFiles": self.completed_files,
+            "expectedFileCount": self.expected_file_count,
+            "isText": self.is_text_transfer,
+            "state": self.state,
+            "message": self.message,
+            "pinRequired": self.pin_required,
+            "lastSavedPath": self.last_saved_path,
+            "lastSavedName": self.last_saved_name,
+            "receivedText": self.received_text,
+            "files": [
+                {
+                    "index": idx,
+                    "name": f.name,
+                    "size": f.size,
+                    "mime": f.mime,
+                    "preview": f.inline_text[:280] if f.inline_text else None,
+                }
+                for idx, f in enumerate(self.files)
+            ],
+        }
 
 
 def normalize_base_url(raw: str) -> str:
@@ -394,6 +441,7 @@ class DirectTransferManager:
         item.canceled.set()
         item.state = "CANCELED"
         item.message = "Canceled"
+        item.cleanup_staged()
         item.decision_event.set()
         self._notify_updated()
         if notify_remote and item.remote_offer_id and item.peer_base_url:
@@ -404,7 +452,7 @@ class DirectTransferManager:
             ).start()
 
     # ==================== OUTGOING ENCRYPTED SEND ====================
-    def send_files_to_peer(self, raw_base_url: str, peer_label: str, file_paths: List[str], pin: str = "") -> Optional[TransferItem]:
+    def send_files_to_peer(self, raw_base_url: str, peer_label: str, file_paths: List[str], pin: str = "", cleanup_paths: Optional[List[str]] = None) -> Optional[TransferItem]:
         specs: List[FileSpec] = []
         for p in file_paths:
             if not p or not os.path.isfile(p):
@@ -414,7 +462,7 @@ class DirectTransferManager:
             specs.append(FileSpec(name=name, size=os.path.getsize(p), mime=mime, source_path=p))
         if not specs:
             return None
-        return self._start_outgoing(raw_base_url, peer_label, specs, is_text=False, pin=pin)
+        return self._start_outgoing(raw_base_url, peer_label, specs, is_text=False, pin=pin, cleanup_paths=cleanup_paths)
 
     def send_text_to_peer(self, raw_base_url: str, peer_label: str, text: str, pin: str = "") -> Optional[TransferItem]:
         if not text:
@@ -429,6 +477,7 @@ class DirectTransferManager:
         if old is None or old.direction != "OUTGOING":
             return
         old.supplied_pin = (pin or "").strip()
+        old.pin_required = False
         old.canceled.clear()
         old.state = "TRANSFERRING"
         old.transferred_bytes = 0
@@ -437,7 +486,7 @@ class DirectTransferManager:
         self._notify_updated()
         threading.Thread(target=self._run_outgoing_batch, args=(old,), daemon=True).start()
 
-    def _start_outgoing(self, raw_base_url: str, peer_label: str, specs: List[FileSpec], is_text: bool, pin: str = "") -> TransferItem:
+    def _start_outgoing(self, raw_base_url: str, peer_label: str, specs: List[FileSpec], is_text: bool, pin: str = "", cleanup_paths: Optional[List[str]] = None) -> TransferItem:
         base_url = normalize_base_url(raw_base_url)
         tid = random_token(10)
         total = sum(max(0, s.size) for s in specs)
@@ -453,6 +502,7 @@ class DirectTransferManager:
             state="TRANSFERRING",
             message=f"Connecting to {peer_label or base_url}…",
             supplied_pin=pin,
+            cleanup_paths=list(cleanup_paths or []),
         )
         with self._lock:
             self._transfers[tid] = item
@@ -497,6 +547,7 @@ class DirectTransferManager:
             if item.canceled.is_set():
                 return
             if status == 401:
+                item.pin_required = True
                 item.state = "FAILED"
                 item.message = f"PIN required by {item.peer_name}"
                 self._notify_updated()
@@ -578,7 +629,9 @@ class DirectTransferManager:
 
             item.transferred_bytes = max(item.transferred_bytes, item.total_bytes)
             item.state = "DONE"
+            item.pin_required = False
             item.message = f"Message sent to {item.peer_name}" if item.is_text_transfer else f"Sent to {item.peer_name}"
+            item.cleanup_staged()
             self._persist_history()
             self._notify_updated()
         except Exception as e:

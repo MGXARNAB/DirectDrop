@@ -1,4 +1,4 @@
-"""Threaded HTTP/1.1 server: dd-e2e-v1 native protocol + /api/drive/* + HTTP 206 + Chunked Upload + Web UI."""
+"""Threaded HTTP/1.1 server: Android-compatible dd-e2e-v1 + /api/drive/* + HTTP 206 + Host Control API + PNA Auto-Detect."""
 
 from __future__ import annotations
 
@@ -8,20 +8,26 @@ import http.server
 import io
 import json
 import os
+import shutil
 import socketserver
+import subprocess
+import sys
+import tempfile
 import threading
 import urllib.parse
-from typing import Callable, List, Optional, Tuple
+from typing import List, Optional, Tuple
 
-from . import APP_NAME, PROTOCOL_ID
+from . import APP_NAME, APP_VERSION, PROTOCOL_ID
 from .config import ConfigStore, current_os_label, current_platform_id
 from .discovery import DiscoveryDaemon
 from .drive import LocalDriveManager, iter_streaming_zip
+from .qr import make_qr_svg
 from .security import (
     ACTIVE_CONTENT_EXTS,
     ClientAccessManager,
     classify_kind_and_mime,
     constant_time_equals,
+    detect_lan_ip,
     get_all_local_ipv4s,
     get_extension,
     is_loopback_ip,
@@ -29,10 +35,10 @@ from .security import (
     parse_basic_auth_password,
     sanitize_filename,
 )
-from .transfers import DirectTransferManager, FileSpec
+from .transfers import DirectTransferManager, FileSpec, RemoteEntry
 from .web_ui import get_web_asset
 
-MAX_JSON_BYTES = 64 * 1024
+MAX_JSON_BYTES = 128 * 1024
 
 
 class _ChunkedBodyStream(io.RawIOBase):
@@ -59,9 +65,11 @@ class _ChunkedBodyStream(io.RawIOBase):
                 hex_part = line.split(b";", 1)[0].strip()
                 if not hex_part:
                     continue
-                self._chunk_rem = int(hex_part, 16)
+                try:
+                    self._chunk_rem = int(hex_part, 16)
+                except ValueError as e:
+                    raise IOError(f"Malformed chunk header: {hex_part!r}") from e
                 if self._chunk_rem == 0:
-                    # Drain trailing headers until CRLF
                     while True:
                         tr = self._rfile.readline()
                         if not tr or tr in (b"\r\n", b"\n"):
@@ -76,7 +84,6 @@ class _ChunkedBodyStream(io.RawIOBase):
             out.extend(data)
             self._chunk_rem -= len(data)
             if self._chunk_rem == 0:
-                # Consume trailing CRLF after chunk payload
                 self._rfile.readline()
             if size > 0 and len(out) >= size:
                 break
@@ -102,9 +109,67 @@ class _LimitedBodyStream(io.RawIOBase):
         return data
 
 
+def _native_pick_folder(title: str = "Select Folder") -> str:
+    """Open a native OS folder picker on Linux/Windows/macOS."""
+    try:
+        if sys.platform.startswith("linux"):
+            if shutil.which("zenity"):
+                r = subprocess.run(["zenity", "--file-selection", "--directory", f"--title={title}"], capture_output=True, text=True, timeout=120)
+                return r.stdout.strip() if r.returncode == 0 else ""
+            if shutil.which("kdialog"):
+                r = subprocess.run(["kdialog", "--getexistingdirectory", os.path.expanduser("~"), "--title", title], capture_output=True, text=True, timeout=120)
+                return r.stdout.strip() if r.returncode == 0 else ""
+        elif sys.platform == "darwin":
+            r = subprocess.run(["osascript", "-e", f'POSIX path of (choose folder with prompt "{title}")'], capture_output=True, text=True, timeout=120)
+            return r.stdout.strip() if r.returncode == 0 else ""
+        elif sys.platform == "win32":
+            ps = (
+                "Add-Type -AssemblyName System.Windows.Forms;"
+                "$d = New-Object System.Windows.Forms.FolderBrowserDialog;"
+                f"$d.Description = '{title}';"
+                "if ($d.ShowDialog() -eq 'OK') { Write-Output $d.SelectedPath }"
+            )
+            r = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True, timeout=120, creationflags=0x08000000)
+            return r.stdout.strip() if r.returncode == 0 else ""
+    except Exception:
+        pass
+    try:
+        import tkinter as tk
+        from tkinter import filedialog
+        root = tk.Tk()
+        root.withdraw()
+        root.attributes("-topmost", True)
+        p = filedialog.askdirectory(title=title)
+        root.destroy()
+        return p or ""
+    except Exception:
+        return ""
+
+
+def _open_os_path(path: str) -> bool:
+    if not path or not os.path.exists(path):
+        return False
+    try:
+        if sys.platform == "win32":
+            os.startfile(path)  # type: ignore[attr-defined]
+        elif sys.platform == "darwin":
+            subprocess.Popen(["open", path])
+        else:
+            subprocess.Popen(["xdg-open", path])
+        return True
+    except Exception:
+        return False
+
+
 class _ThreadedHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
     allow_reuse_address = True
     daemon_threads = True
+
+    def handle_error(self, request, client_address) -> None:
+        exc = sys.exc_info()[1]
+        if isinstance(exc, (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError)):
+            return
+        super().handle_error(request, client_address)
 
 
 class DirectDropHttpServer:
@@ -125,6 +190,46 @@ class DirectDropHttpServer:
         self.port = port or config.port
         self._httpd: Optional[_ThreadedHTTPServer] = None
         self._thread: Optional[threading.Thread] = None
+        self._stage_dir = tempfile.mkdtemp(prefix="directdrop_stage_")
+
+    def _current_lan_ip(self) -> str:
+        return self.discovery.lan_ip or detect_lan_ip(self.config.ip_filter)
+
+    def _info_dict(self, is_host: bool) -> dict:
+        lan_ip = self._current_lan_ip()
+        return {
+            "app": APP_NAME,
+            "version": APP_VERSION,
+            "platform": current_platform_id(),
+            "os": current_os_label(),
+            "deviceType": "desktop",
+            "protocol": PROTOCOL_ID,
+            "deviceId": self.config.device_id,
+            "deviceName": self.config.device_alias,
+            "lanIp": lan_ip,
+            "lanUrl": f"http://{lan_ip}:{self.port}" if lan_ip else f"http://127.0.0.1:{self.port}",
+            "port": self.port,
+            "isHost": bool(is_host),
+            "driveEnabled": self.drive.has_roots(),
+            "hasReceivePin": self.config.has_receive_pin(),
+            "hasDrivePassword": self.config.has_drive_password(),
+        }
+
+    def _settings_dict(self) -> dict:
+        return {
+            "deviceAlias": self.config.device_alias,
+            "port": self.config.port,
+            "saveDir": self.config.save_dir,
+            "quickSaveMode": self.config.quick_save_mode,
+            "readOnly": self.config.read_only,
+            "ipApprove": self.config.ip_approve,
+            "hasReceivePin": self.config.has_receive_pin(),
+            "hasDrivePassword": self.config.has_drive_password(),
+            "animationsEnabled": self.config.animations_enabled,
+            "saveHistory": self.config.save_history,
+            "theme": self.config.theme,
+            "ipFilter": self.config.ip_filter,
+        }
 
     def start(self) -> None:
         if self._httpd is not None:
@@ -140,10 +245,14 @@ class DirectDropHttpServer:
             def _remote_ip(self) -> str:
                 return normalize_ip(self.client_address[0] if self.client_address else "")
 
+            def _is_host(self) -> bool:
+                return is_loopback_ip(self._remote_ip())
+
             def _add_cors(self) -> None:
                 self.send_header("Access-Control-Allow-Origin", "*")
                 self.send_header("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS, HEAD")
-                self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, Range")
+                self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, Range, X-File-Name")
+                self.send_header("Access-Control-Allow-Private-Network", "true")
 
             def _send_json(self, code: int, obj: dict) -> None:
                 raw = json.dumps(obj, separators=(",", ":")).encode("utf-8")
@@ -170,13 +279,17 @@ class DirectDropHttpServer:
                 te = (self.headers.get("Transfer-Encoding") or "").lower()
                 if "chunked" in te:
                     return _ChunkedBodyStream(self.rfile)
-                cl = int(self.headers.get("Content-Length") or "0")
+                cl_raw = (self.headers.get("Content-Length") or "0").strip()
+                try:
+                    cl = max(0, int(cl_raw))
+                except ValueError:
+                    cl = 0
                 return _LimitedBodyStream(self.rfile, cl)
 
             def _read_json_body(self) -> Optional[dict]:
                 stream = self._body_stream()
                 raw = stream.read(MAX_JSON_BYTES + 1)
-                if len(raw) > MAX_JSON_BYTES:
+                if len(raw) > MAX_JSON_BYTES or not raw:
                     return None
                 try:
                     obj = json.loads(raw.decode("utf-8"))
@@ -184,8 +297,14 @@ class DirectDropHttpServer:
                 except Exception:
                     return None
 
+            def _require_host(self) -> bool:
+                if self._is_host():
+                    return True
+                self._send_json(403, {"error": "host-only", "message": "This action is only allowed from the local PC host."})
+                return False
+
             def _require_drive_auth(self) -> bool:
-                if not ctx.config.has_drive_password():
+                if self._is_host() or not ctx.config.has_drive_password():
                     return True
                 pw = parse_basic_auth_password(self.headers.get("Authorization"))
                 if ctx.config.verify_drive_password(pw):
@@ -202,7 +321,7 @@ class DirectDropHttpServer:
                 return False
 
             def _check_access(self, path: str) -> bool:
-                if path.startswith("/api/v1/") or path in ("/", "/manifest.webmanifest"):
+                if self._is_host() or path.startswith("/api/v1/") or path in ("/", "/manifest.webmanifest"):
                     return True
                 allowed, state = ctx.access.check_and_touch(self._remote_ip(), self.headers.get("User-Agent") or "")
                 if not allowed:
@@ -230,26 +349,88 @@ class DirectDropHttpServer:
                 if not self._check_access(path):
                     return
 
-                # 1. Info / Web UI / curl root
                 if path == "/api/v1/info":
-                    self._send_json(200, {
-                        "app": APP_NAME,
-                        "platform": current_platform_id(),
-                        "os": current_os_label(),
-                        "protocol": PROTOCOL_ID,
-                        "deviceId": ctx.config.device_id,
-                        "deviceName": ctx.config.device_alias,
-                        "port": ctx.port,
-                        "driveEnabled": ctx.drive.has_roots(),
-                    })
+                    self._send_json(200, ctx._info_dict(self._is_host()))
                     return
 
                 if path == "/api/v1/devices":
                     devs = [
-                        {"ip": d.ip, "port": d.port, "name": d.name, "os": d.os_name, "encrypted": d.encrypted, "deviceId": d.device_id}
+                        {
+                            "ip": d.ip,
+                            "port": d.port,
+                            "name": d.name,
+                            "os": d.os_name,
+                            "encrypted": d.encrypted,
+                            "deviceId": d.device_id,
+                            "trusted": ctx.config.is_device_trusted(d.device_id) if self._is_host() else False,
+                        }
                         for d in ctx.discovery.get_devices()
                     ]
-                    self._send_json(200, {"devices": devs})
+                    self._send_json(200, {"devices": devs, "scanning": ctx.discovery.is_scanning()})
+                    return
+
+                if path == "/api/v1/state":
+                    is_host = self._is_host()
+                    devs = [
+                        {
+                            "ip": d.ip,
+                            "port": d.port,
+                            "name": d.name,
+                            "os": d.os_name,
+                            "encrypted": d.encrypted,
+                            "deviceId": d.device_id,
+                            "trusted": ctx.config.is_device_trusted(d.device_id) if is_host else False,
+                        }
+                        for d in ctx.discovery.get_devices()
+                    ]
+                    payload = {
+                        "info": ctx._info_dict(is_host),
+                        "scanning": ctx.discovery.is_scanning(),
+                        "devices": devs,
+                        "roots": ctx.drive.list_roots_dict(is_host, ctx.access.ip_approve_enabled)["roots"],
+                    }
+                    if is_host:
+                        payload["transfers"] = [t.to_dict() for t in ctx.transfers.get_snapshot()[:40]]
+                        payload["pendingOffers"] = [t.to_dict() for t in ctx.transfers.get_pending_offers()]
+                        payload["clients"] = ctx.access.to_dict()["clients"]
+                        payload["settings"] = ctx._settings_dict()
+                    else:
+                        payload["transfers"] = []
+                        payload["pendingOffers"] = []
+                        payload["clients"] = []
+                        payload["settings"] = None
+                    self._send_json(200, payload)
+                    return
+
+                if path == "/api/v1/settings":
+                    if not self._require_host():
+                        return
+                    self._send_json(200, ctx._settings_dict())
+                    return
+
+                if path == "/api/v1/qr":
+                    lan_ip = ctx._current_lan_ip()
+                    target_url = q("text") or (f"http://{lan_ip}:{ctx.port}" if lan_ip else f"http://127.0.0.1:{ctx.port}")
+                    svg = make_qr_svg(target_url)
+                    self._send_text(200, svg, "image/svg+xml; charset=utf-8")
+                    return
+
+                if path == "/api/v1/remote/files":
+                    if not self._require_host():
+                        return
+                    base = q("baseUrl")
+                    if not base:
+                        self._send_json(400, {"error": "bad-request", "message": "Missing baseUrl"})
+                        return
+                    listing = ctx.transfers.fetch_remote_files(base, q("path"), q("password"))
+                    self._send_json(200, {
+                        "path": listing.path,
+                        "error": listing.error,
+                        "entries": [
+                            {"name": e.name, "path": e.path, "size": e.size, "kind": e.kind, "mime": e.mime}
+                            for e in listing.entries
+                        ],
+                    })
                     return
 
                 if path == "/manifest.webmanifest":
@@ -277,16 +458,7 @@ class DirectDropHttpServer:
                         self._send_text(200, "\n".join(lines) + ("\n" if lines else ""))
                         return
                     if "application/json" in accept and "text/html" not in accept:
-                        self._send_json(200, {
-                            "app": APP_NAME,
-                            "platform": current_platform_id(),
-                            "os": current_os_label(),
-                            "protocol": PROTOCOL_ID,
-                            "deviceId": ctx.config.device_id,
-                            "deviceName": ctx.config.device_alias,
-                            "port": ctx.port,
-                            "driveEnabled": ctx.drive.has_roots(),
-                        })
+                        self._send_json(200, ctx._info_dict(self._is_host()))
                         return
                     html = get_web_asset("index.html")
                     self.send_response(200)
@@ -304,11 +476,10 @@ class DirectDropHttpServer:
                     self._send_json(200, ctx.transfers.await_offer_status(tid, 20.0))
                     return
 
-                # 2. Shared Folders API
                 if path == "/api/drive/roots":
                     if not self._require_drive_auth():
                         return
-                    self._send_json(200, ctx.drive.list_roots_dict(is_loopback_ip(self._remote_ip()), ctx.access.ip_approve_enabled))
+                    self._send_json(200, ctx.drive.list_roots_dict(self._is_host(), ctx.access.ip_approve_enabled))
                     return
 
                 if path == "/api/drive/files":
@@ -351,7 +522,6 @@ class DirectDropHttpServer:
                     self._serve_zip(items, head_only=head_only)
                     return
 
-                # 3. Direct curl file download
                 if not path.startswith("/api/") and ctx.drive.has_roots():
                     if not self._require_drive_auth():
                         return
@@ -373,7 +543,6 @@ class DirectDropHttpServer:
                 if not self._check_access(path):
                     return
 
-                # ---- Native Encrypted One-Tap Protocol (dd-e2e-v1) ----
                 if path == "/api/v1/offer":
                     body = self._read_json_body()
                     if body is None:
@@ -395,7 +564,7 @@ class DirectDropHttpServer:
 
                     sender_pub = str(body.get("senderPubKey") or "")
                     if not sender_pub:
-                        self._send_json(400, {"error": "encryption-required", "message": "Encrypted handshake required (dd-e2e-v1)."})
+                        self._send_json(400, {"error": "handshake-required", "message": "Protocol handshake key required."})
                         return
 
                     is_text = body.get("kind") == "text"
@@ -445,6 +614,226 @@ class DirectDropHttpServer:
                     if tid:
                         ctx.transfers.cancel_transfer(tid, notify_remote=False)
                     self._send_json(200, {"ok": True})
+                    return
+
+                # ---- Host-Only Control API ----
+                if path == "/api/v1/scan":
+                    if not self._require_host():
+                        return
+                    started = ctx.discovery.scan_subnet_async(ctx._current_lan_ip(), ctx.port)
+                    self._send_json(200, {"ok": True, "started": started})
+                    return
+
+                if path == "/api/v1/trust":
+                    if not self._require_host():
+                        return
+                    body = self._read_json_body() or {}
+                    dev_id = str(body.get("deviceId") or "")
+                    if not dev_id:
+                        self._send_json(400, {"error": "bad-request", "message": "Missing deviceId"})
+                        return
+                    ctx.config.set_device_trusted(dev_id, bool(body.get("trusted", True)))
+                    self._send_json(200, {"ok": True})
+                    return
+
+                if path == "/api/v1/offer/respond":
+                    if not self._require_host():
+                        return
+                    body = self._read_json_body() or {}
+                    tid = str(body.get("id") or "")
+                    accept = bool(body.get("accept", False))
+                    sel = body.get("acceptedIndices")
+                    if body.get("trustDevice") and body.get("peerDeviceId"):
+                        ctx.config.set_device_trusted(str(body["peerDeviceId"]), True)
+                    ctx.transfers.respond_to_offer(tid, accept, sel if isinstance(sel, list) else None)
+                    self._send_json(200, {"ok": True})
+                    return
+
+                if path == "/api/v1/transfers/cancel":
+                    if not self._require_host():
+                        return
+                    body = self._read_json_body() or {}
+                    tid = str(body.get("id") or "")
+                    if tid:
+                        ctx.transfers.cancel_transfer(tid, notify_remote=True)
+                    self._send_json(200, {"ok": True})
+                    return
+
+                if path == "/api/v1/transfers/clear":
+                    if not self._require_host():
+                        return
+                    ctx.transfers.clear_completed()
+                    self._send_json(200, {"ok": True})
+                    return
+
+                if path == "/api/v1/transfers/retry-pin":
+                    if not self._require_host():
+                        return
+                    body = self._read_json_body() or {}
+                    tid = str(body.get("id") or "")
+                    pin = str(body.get("pin") or "")
+                    if not tid:
+                        self._send_json(400, {"error": "bad-request", "message": "Missing transfer id"})
+                        return
+                    ctx.transfers.retry_with_pin(tid, pin)
+                    self._send_json(200, {"ok": True})
+                    return
+
+                if path == "/api/v1/send-text":
+                    if not self._require_host():
+                        return
+                    body = self._read_json_body() or {}
+                    base = str(body.get("peerBaseUrl") or "")
+                    name = str(body.get("peerName") or base)
+                    text = str(body.get("text") or "")
+                    pin = str(body.get("pin") or "")
+                    if not base or not text:
+                        self._send_json(400, {"error": "bad-request", "message": "Missing peer or text"})
+                        return
+                    item = ctx.transfers.send_text_to_peer(base, name, text, pin=pin)
+                    self._send_json(200, {"ok": True, "transfer": item.to_dict() if item else None})
+                    return
+
+                if path == "/api/v1/send-stage":
+                    if not self._require_host():
+                        return
+                    fname = sanitize_filename(q("name") or self.headers.get("X-File-Name") or "file")
+                    os.makedirs(ctx._stage_dir, exist_ok=True)
+                    batch_dir = tempfile.mkdtemp(dir=ctx._stage_dir)
+                    dest = os.path.join(batch_dir, fname)
+                    stream = self._body_stream()
+                    with open(dest, "wb") as f:
+                        while True:
+                            chunk = stream.read(64 * 1024)
+                            if not chunk:
+                                break
+                            f.write(chunk)
+                    self._send_json(200, {"ok": True, "path": dest, "name": fname})
+                    return
+
+                if path == "/api/v1/send-local":
+                    if not self._require_host():
+                        return
+                    body = self._read_json_body() or {}
+                    base = str(body.get("peerBaseUrl") or "")
+                    name = str(body.get("peerName") or base)
+                    paths = [str(p) for p in (body.get("paths") or []) if p and os.path.isfile(str(p))]
+                    cleanup = [str(p) for p in (body.get("cleanupPaths") or []) if p]
+                    pin = str(body.get("pin") or "")
+                    if not base or not paths:
+                        self._send_json(400, {"error": "bad-request", "message": "Missing peer or valid files"})
+                        return
+                    item = ctx.transfers.send_files_to_peer(base, name, paths, pin=pin, cleanup_paths=cleanup)
+                    self._send_json(200, {"ok": True, "transfer": item.to_dict() if item else None})
+                    return
+
+                if path == "/api/v1/remote/download":
+                    if not self._require_host():
+                        return
+                    body = self._read_json_body() or {}
+                    base = str(body.get("baseUrl") or "")
+                    peer_name = str(body.get("peerName") or base)
+                    pw = str(body.get("password") or "")
+                    ent_raw = body.get("entry") or {}
+                    if not base or not isinstance(ent_raw, dict) or not ent_raw.get("path"):
+                        self._send_json(400, {"error": "bad-request", "message": "Missing remote file entry"})
+                        return
+                    entry = RemoteEntry(
+                        name=str(ent_raw.get("name") or "file"),
+                        path=str(ent_raw.get("path") or ""),
+                        size=int(ent_raw.get("size") or 0),
+                        kind=str(ent_raw.get("kind") or "file"),
+                        mime=str(ent_raw.get("mime") or "application/octet-stream"),
+                    )
+                    item = ctx.transfers.download_remote_file(base, peer_name, entry, password=pw)
+                    self._send_json(200, {"ok": True, "transfer": item.to_dict()})
+                    return
+
+                if path == "/api/v1/settings":
+                    if not self._require_host():
+                        return
+                    body = self._read_json_body() or {}
+                    if "deviceAlias" in body and str(body["deviceAlias"]).strip():
+                        ctx.config.device_alias = str(body["deviceAlias"]).strip()
+                    if "quickSaveMode" in body:
+                        ctx.config.quick_save_mode = str(body["quickSaveMode"])
+                    if "readOnly" in body:
+                        ctx.config.read_only = bool(body["readOnly"])
+                    if "ipApprove" in body:
+                        ctx.config.ip_approve = bool(body["ipApprove"])
+                        ctx.access.set_ip_approve(bool(body["ipApprove"]))
+                    if "animationsEnabled" in body:
+                        ctx.config.animations_enabled = bool(body["animationsEnabled"])
+                    if "saveHistory" in body:
+                        ctx.config.save_history = bool(body["saveHistory"])
+                    if "theme" in body:
+                        ctx.config.theme = str(body["theme"])
+                    if "ipFilter" in body:
+                        ctx.config.ip_filter = str(body["ipFilter"])
+                    if "saveDir" in body and str(body["saveDir"]).strip():
+                        sd = os.path.abspath(os.path.expanduser(str(body["saveDir"]).strip()))
+                        os.makedirs(sd, exist_ok=True)
+                        ctx.config.save_dir = sd
+                    if body.get("clearReceivePin"):
+                        ctx.config.set_receive_pin("")
+                    elif "receivePin" in body and body["receivePin"] is not None:
+                        ctx.config.set_receive_pin(str(body["receivePin"]))
+                    if body.get("clearDrivePassword"):
+                        ctx.config.set_drive_password("")
+                    elif "drivePassword" in body and body["drivePassword"] is not None:
+                        ctx.config.set_drive_password(str(body["drivePassword"]))
+                    self._send_json(200, {"ok": True, "settings": ctx._settings_dict()})
+                    return
+
+                if path == "/api/drive/roots/add":
+                    if not self._require_host():
+                        return
+                    body = self._read_json_body() or {}
+                    folder_path = str(body.get("path") or "").strip()
+                    if not folder_path and body.get("pick"):
+                        folder_path = _native_pick_folder("Select Folder to Share on LAN")
+                    if not folder_path:
+                        self._send_json(400, {"error": "cancelled", "message": "No folder selected"})
+                        return
+                    added = ctx.config.add_shared_folder(folder_path, body.get("name"))
+                    if added is None:
+                        self._send_json(400, {"error": "invalid-folder", "message": f"Folder not found: {folder_path}"})
+                        return
+                    self._send_json(200, {"ok": True, "root": {"name": added.name, "path": added.path}})
+                    return
+
+                if path == "/api/drive/roots/remove":
+                    if not self._require_host():
+                        return
+                    body = self._read_json_body() or {}
+                    target = str(body.get("name") or body.get("path") or "")
+                    ok = ctx.config.remove_shared_folder(target)
+                    self._send_json(200, {"ok": ok})
+                    return
+
+                if path == "/api/v1/clients/action":
+                    if not self._require_host():
+                        return
+                    body = self._read_json_body() or {}
+                    ok = ctx.access.set_client_status(str(body.get("ip") or ""), str(body.get("action") or ""))
+                    self._send_json(200, {"ok": ok})
+                    return
+
+                if path == "/api/v1/host/pick-folder":
+                    if not self._require_host():
+                        return
+                    body = self._read_json_body() or {}
+                    picked = _native_pick_folder(str(body.get("title") or "Select Folder"))
+                    self._send_json(200, {"ok": bool(picked), "path": picked})
+                    return
+
+                if path == "/api/v1/host/open":
+                    if not self._require_host():
+                        return
+                    body = self._read_json_body() or {}
+                    target = str(body.get("path") or ctx.config.save_dir)
+                    ok = _open_os_path(target)
+                    self._send_json(200, {"ok": ok})
                     return
 
                 # ---- Shared Folders POST API ----
@@ -588,16 +977,19 @@ class DirectDropHttpServer:
                 self.end_headers()
                 if head_only or length == 0:
                     return
-                with open(filepath, "rb") as f:
-                    if start > 0:
-                        f.seek(start)
-                    rem = length
-                    while rem > 0:
-                        chunk = f.read(min(64 * 1024, rem))
-                        if not chunk:
-                            break
-                        self.wfile.write(chunk)
-                        rem -= len(chunk)
+                try:
+                    with open(filepath, "rb") as f:
+                        if start > 0:
+                            f.seek(start)
+                        rem = length
+                        while rem > 0:
+                            chunk = f.read(min(64 * 1024, rem))
+                            if not chunk:
+                                break
+                            self.wfile.write(chunk)
+                            rem -= len(chunk)
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                    return
 
             def _serve_zip(self, items: List[Tuple[str, str]], head_only: bool) -> None:
                 if not items:
@@ -612,11 +1004,14 @@ class DirectDropHttpServer:
                 self.end_headers()
                 if head_only:
                     return
-                for chunk in iter_streaming_zip(items):
-                    if chunk:
-                        self.wfile.write(f"{len(chunk):x}\r\n".encode("ascii") + chunk + b"\r\n")
-                self.wfile.write(b"0\r\n\r\n")
-                self.wfile.flush()
+                try:
+                    for chunk in iter_streaming_zip(items):
+                        if chunk:
+                            self.wfile.write(f"{len(chunk):x}\r\n".encode("ascii") + chunk + b"\r\n")
+                    self.wfile.write(b"0\r\n\r\n")
+                    self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                    return
 
         self._httpd = _ThreadedHTTPServer(("0.0.0.0", self.port), Handler)
         self._thread = threading.Thread(target=self._httpd.serve_forever, name="dd-http-srv", daemon=True)
@@ -631,3 +1026,7 @@ class DirectDropHttpServer:
                 pass
             self._httpd = None
         self._thread = None
+        try:
+            shutil.rmtree(self._stage_dir, ignore_errors=True)
+        except Exception:
+            pass

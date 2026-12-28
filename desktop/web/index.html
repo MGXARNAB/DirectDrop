@@ -3,345 +3,1541 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-  <meta name="theme-color" content="#005F94" />
+  <meta name="theme-color" content="#F6F8FC" id="metaThemeColor" />
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <title>DirectDrop — Cross-Platform LAN Share</title>
+  <title>DirectDrop</title>
   <link rel="manifest" href="manifest.webmanifest" />
   <style>
+    /* Theme tokens */
     :root {
       --surface: #F6F8FC;
       --surface-low: #EFF3F9;
-      --surface-med: #E8EEF6;
+      --surface-container: #E8EEF6;
       --surface-high: #E1E8F2;
+      --surface-highest: #D8E1EE;
       --on-surface: #181C22;
       --on-variant: #434A54;
-      --outline: #C4CBD6;
+      --outline: #737B86;
+      --outline-variant: #C4CBD6;
+
       --primary: #005F94;
       --on-primary: #FFFFFF;
       --primary-container: #CDE5FF;
       --on-primary-container: #001D33;
+
       --secondary-container: #D5E4F7;
       --on-secondary-container: #101E2E;
+
       --tertiary-container: #CBEAD7;
       --on-tertiary-container: #082114;
+
       --error: #BA1A1A;
       --error-container: #FFDAD6;
-      --status-live: #157A42;
+      --on-error-container: #410002;
+
+      --status-running: #157A42;
+      --status-stopped: #737B86;
       --status-warn: #B25D00;
-      --radius-lg: 24px;
-      --radius-md: 16px;
-      --radius-pill: 999px;
-      --shadow: 0 2px 10px rgba(0, 29, 51, 0.06);
+
+      --hero-pill-bg: rgba(255, 255, 255, 0.85);
+      --hero-pill-stroke: rgba(0, 29, 51, 0.16);
+      --scrim: rgba(16, 19, 24, 0.48);
+
+      --spring: cubic-bezier(0.2, 1.15, 0.35, 1);
+      --ease: cubic-bezier(0.2, 0, 0, 1);
     }
+
     [data-theme="dark"] {
       --surface: #101318;
       --surface-low: #171B22;
-      --surface-med: #1D222B;
+      --surface-container: #1D222B;
       --surface-high: #252B36;
+      --surface-highest: #2E3643;
       --on-surface: #E3E7EF;
       --on-variant: #BFC7D4;
-      --outline: #3E4652;
+      --outline: #89919E;
+      --outline-variant: #3E4652;
+
       --primary: #93CCFF;
       --on-primary: #003251;
       --primary-container: #004973;
       --on-primary-container: #CDE5FF;
+
       --secondary-container: #2B3B4D;
       --on-secondary-container: #D5E4F7;
+
       --tertiary-container: #1D4732;
       --on-tertiary-container: #CBEAD7;
+
       --error: #FFB4AB;
       --error-container: #93000A;
-      --status-live: #73DC9D;
+      --on-error-container: #FFDAD6;
+
+      --status-running: #73DC9D;
+      --status-stopped: #89919E;
       --status-warn: #FFBA69;
-      --shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+
+      --hero-pill-bg: rgba(255, 255, 255, 0.15);
+      --hero-pill-stroke: rgba(205, 229, 255, 0.27);
+      --scrim: rgba(0, 0, 0, 0.66);
     }
-    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+
+    *, *::before, *::after { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+
     html, body {
-      margin: 0; padding: 0;
-      width: 100%; min-height: 100dvh;
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      min-height: 100dvh;
       background: var(--surface);
       color: var(--on-surface);
-      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-      transition: background 0.22s ease, color 0.22s ease;
+      font-family: "Google Sans Text", "Roboto", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+      font-size: 14px;
+      line-height: 1.45;
+      -webkit-font-smoothing: antialiased;
+      transition: background 0.22s var(--ease), color 0.22s var(--ease);
       overflow-x: hidden;
     }
-    /* Fullscreen / Zero-Edge Shell */
+
     :fullscreen, ::backdrop { background: var(--surface); }
-    body.is-fullscreen .shell { max-width: 100%; padding: 14px 22px 84px; }
-    .shell {
-      max-width: 1040px;
-      margin: 0 auto;
-      padding: max(14px, env(safe-area-inset-top)) 16px max(88px, env(safe-area-inset-bottom));
+
+    svg.ic {
+      width: 20px;
+      height: 20px;
+      fill: currentColor;
+      flex-shrink: 0;
+      display: block;
+    }
+    svg.ic.sm { width: 17px; height: 17px; }
+    svg.ic.lg { width: 24px; height: 24px; }
+
+    a.credit-link {
+      color: var(--primary);
+      text-decoration: none;
+      font-weight: 700;
+    }
+    a.credit-link:hover { text-decoration: underline; }
+
+    /* Layout scaffold */
+    .app-scaffold {
+      display: flex;
+      min-height: 100dvh;
+      width: 100%;
+      background: var(--surface);
+    }
+
+    .nav-rail {
+      display: none;
+      flex-direction: column;
+      align-items: center;
+      width: 88px;
+      padding: 18px 8px 18px;
+      background: var(--surface-low);
+      position: fixed;
+      inset: 0 auto 0 0;
+      z-index: 30;
+      gap: 6px;
+      user-select: none;
+    }
+
+    .rail-brand {
+      width: 48px;
+      height: 48px;
+      border-radius: 16px;
+      background: var(--primary);
+      color: var(--on-primary);
+      display: grid;
+      place-items: center;
+      margin-bottom: 14px;
+      cursor: pointer;
+      transition: transform 0.2s var(--spring), border-radius 0.2s var(--ease);
+    }
+    .rail-brand:hover { transform: scale(1.05); border-radius: 20px; }
+
+    .rail-item {
+      width: 72px;
+      border: none;
+      background: transparent;
+      color: var(--on-variant);
       display: flex;
       flex-direction: column;
-      gap: 16px;
-      min-height: 100dvh;
+      align-items: center;
+      gap: 4px;
+      padding: 4px 0 8px;
+      cursor: pointer;
+      font: inherit;
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.01em;
+      position: relative;
     }
-    .topbar {
-      display: flex; align-items: center; justify-content: space-between; gap: 12px;
-      padding: 12px 16px;
-      background: var(--surface-low);
-      border: 1px solid var(--outline);
-      border-radius: var(--radius-lg);
-      box-shadow: var(--shadow);
+    .rail-pill {
+      width: 56px;
+      height: 32px;
+      border-radius: 999px;
+      display: grid;
+      place-items: center;
+      position: relative;
+      transition: background 0.2s var(--ease), color 0.2s var(--ease), transform 0.16s var(--spring);
+    }
+    .rail-item:hover .rail-pill { background: var(--surface-high); }
+    .rail-item:active .rail-pill { transform: scale(0.92); }
+    .rail-item.active { color: var(--on-surface); }
+    .rail-item.active .rail-pill {
+      background: var(--secondary-container);
+      color: var(--on-secondary-container);
+    }
+
+    .rail-spacer { flex: 1; }
+    .rail-foot-btn {
+      width: 44px;
+      height: 44px;
+      border: none;
+      border-radius: 14px;
+      background: transparent;
+      color: var(--on-variant);
+      display: grid;
+      place-items: center;
+      cursor: pointer;
+      transition: background 0.18s var(--ease), color 0.18s var(--ease), transform 0.14s var(--spring);
+    }
+    .rail-foot-btn:hover { background: var(--surface-high); color: var(--on-surface); }
+    .rail-foot-btn:active { transform: scale(0.92); }
+
+    .nav-badge {
+      position: absolute;
+      top: 2px;
+      right: 9px;
+      min-width: 17px;
+      height: 17px;
+      padding: 0 5px;
+      border-radius: 999px;
+      background: var(--error);
+      color: #fff;
+      font-size: 10px;
+      font-weight: 700;
+      display: none;
+      align-items: center;
+      justify-content: center;
+    }
+    .nav-badge.show { display: inline-flex; }
+
+    .main-area {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      padding: max(12px, env(safe-area-inset-top)) 16px max(96px, env(safe-area-inset-bottom));
+      max-width: 1220px;
+      margin: 0 auto;
+      width: 100%;
+    }
+
+    @media (min-width: 840px) {
+      .nav-rail { display: flex; }
+      .bottom-bar { display: none !important; }
+      .main-area {
+        margin-left: 88px;
+        margin-right: auto;
+        padding: 20px 32px 36px;
+        max-width: calc(100% - 88px);
+      }
+      body.is-fullscreen .main-area {
+        padding: 18px 36px 32px;
+      }
+      .share-grid {
+        display: grid;
+        grid-template-columns: minmax(0, 1.45fr) minmax(300px, 1fr);
+        gap: 18px;
+        align-items: start;
+      }
+      .settings-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 16px;
+        align-items: start;
+      }
+    }
+
+    /* Top bar */
+    .top-app-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      min-height: 56px;
+      margin-bottom: 12px;
+    }
+    .app-bar-left {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      min-width: 0;
+    }
+    .mobile-mark {
+      width: 38px;
+      height: 38px;
+      border-radius: 13px;
+      background: var(--primary);
+      color: var(--on-primary);
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+    }
+    @media (min-width: 840px) { .mobile-mark { display: none; } }
+
+    .app-bar-title {
+      margin: 0;
+      font-size: 22px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      color: var(--on-surface);
+    }
+    .platform-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: var(--surface-container);
+      color: var(--on-variant);
+      font-size: 11px;
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    .platform-chip .dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--status-running);
+    }
+    .platform-chip.offline .dot { background: var(--status-warn); }
+
+    .app-bar-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .icon-btn {
+      width: 40px;
+      height: 40px;
+      border: none;
+      border-radius: 999px;
+      background: transparent;
+      color: var(--on-variant);
+      display: grid;
+      place-items: center;
+      cursor: pointer;
+      transition: background 0.16s var(--ease), color 0.16s var(--ease), transform 0.14s var(--spring);
+    }
+    .icon-btn:hover { background: var(--surface-container); color: var(--on-surface); }
+    .icon-btn:active { transform: scale(0.9); }
+    .icon-btn.tonal { background: var(--surface-container); color: var(--on-surface); }
+    .icon-btn.tonal:hover { background: var(--surface-highest); }
+
+    /* Hero card */
+    .hero-card {
+      background: var(--primary-container);
+      color: var(--on-primary-container);
+      border-radius: 28px;
+      padding: 20px 22px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      margin-bottom: 18px;
+      transition: background 0.25s var(--ease);
+    }
+    .hero-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
       flex-wrap: wrap;
     }
-    .brand { display: flex; align-items: center; gap: 12px; }
-    .logo {
-      width: 40px; height: 40px; border-radius: 14px;
-      background: var(--primary); color: var(--on-primary);
-      display: grid; place-items: center; font-weight: 800; font-size: 20px;
-    }
-    .brand h1 { margin: 0; font-size: 19px; letter-spacing: -0.02em; }
-    .brand .sub { font-size: 12px; color: var(--on-variant); }
-    .top-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
     .status-pill {
-      display: inline-flex; align-items: center; gap: 8px;
-      padding: 6px 14px; border-radius: var(--radius-pill);
-      background: var(--tertiary-container); color: var(--on-tertiary-container);
-      font-size: 13px; font-weight: 600;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 14px 6px 10px;
+      border-radius: 999px;
+      background: var(--hero-pill-bg);
+      border: 1px solid var(--hero-pill-stroke);
+      color: var(--on-primary-container);
+      font-size: 13px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
     }
-    .status-pill.offline { background: var(--surface-high); color: var(--on-variant); }
+    .status-pill svg.morph {
+      width: 20px;
+      height: 20px;
+      color: var(--status-running);
+      flex-shrink: 0;
+    }
+    .status-pill.warn svg.morph { color: var(--status-warn); }
+    .status-pill.stopped svg.morph { color: var(--status-stopped); }
+
+    .hero-main {
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+    .hero-identity { min-width: 0; }
+    .hero-device-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .hero-device-name {
+      margin: 0;
+      font-size: 26px;
+      font-weight: 800;
+      letter-spacing: -0.03em;
+      line-height: 1.15;
+    }
+    .hero-edit-btn {
+      width: 30px;
+      height: 30px;
+      border: none;
+      border-radius: 999px;
+      background: var(--hero-pill-bg);
+      color: var(--on-primary-container);
+      display: grid;
+      place-items: center;
+      cursor: pointer;
+      opacity: 0.85;
+      transition: opacity 0.15s, transform 0.14s var(--spring);
+    }
+    .hero-edit-btn:hover { opacity: 1; transform: scale(1.06); }
+
+    .hero-url-row {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      margin-top: 8px;
+      padding: 5px 10px 5px 12px;
+      border-radius: 12px;
+      background: var(--hero-pill-bg);
+      border: 1px solid var(--hero-pill-stroke);
+      font-family: ui-monospace, "JetBrains Mono", "Cascadia Code", Consolas, monospace;
+      font-size: 13px;
+      font-weight: 600;
+      max-width: 100%;
+    }
+    .hero-url-text {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .mini-pill-btn {
+      border: none;
+      background: transparent;
+      color: inherit;
+      padding: 4px;
+      border-radius: 8px;
+      cursor: pointer;
+      display: grid;
+      place-items: center;
+      opacity: 0.82;
+    }
+    .mini-pill-btn:hover { opacity: 1; background: rgba(127, 127, 127, 0.15); }
+
+    .hero-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    /* Buttons */
     .btn {
-      border: none; cursor: pointer; font: inherit; font-weight: 600; font-size: 13px;
-      padding: 9px 15px; border-radius: var(--radius-pill);
-      display: inline-flex; align-items: center; gap: 6px;
-      transition: transform 0.14s cubic-bezier(.2,1.2,.4,1), background 0.18s;
-      background: var(--surface-med); color: var(--on-surface);
+      border: none;
+      cursor: pointer;
+      font: inherit;
+      font-size: 13px;
+      font-weight: 600;
+      padding: 10px 16px;
+      border-radius: 999px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      text-decoration: none;
+      white-space: nowrap;
+      transition: transform 0.15s var(--spring), background 0.16s var(--ease), opacity 0.16s;
+      background: var(--surface-high);
+      color: var(--on-surface);
     }
+    .btn:hover { filter: brightness(0.96); }
+    [data-theme="dark"] .btn:hover { filter: brightness(1.1); }
     .btn:active { transform: scale(0.95); }
+    .btn:disabled { opacity: 0.45; cursor: not-allowed; }
     .btn.primary { background: var(--primary); color: var(--on-primary); }
     .btn.tonal { background: var(--secondary-container); color: var(--on-secondary-container); }
-    .btn.danger { background: var(--error-container); color: var(--error); }
-    .btn.icon-only { padding: 9px 12px; }
-    .card {
+    .btn.hero-btn {
+      background: var(--hero-pill-bg);
+      color: var(--on-primary-container);
+      border: 1px solid var(--hero-pill-stroke);
+    }
+    .btn.hero-primary { background: var(--primary); color: var(--on-primary); }
+    .btn.danger { background: var(--error-container); color: var(--on-error-container); }
+    .btn.sm { padding: 7px 12px; font-size: 12px; gap: 5px; }
+
+    /* Cards */
+    .m3-card {
       background: var(--surface-low);
-      border: 1px solid var(--outline);
-      border-radius: var(--radius-lg);
+      border-radius: 24px;
       padding: 18px;
-      box-shadow: var(--shadow);
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
     }
-    .card h2 { margin: 0 0 10px; font-size: 16px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .section-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .section-title {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--on-surface);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .count-badge {
+      padding: 2px 9px;
+      border-radius: 999px;
+      background: var(--surface-high);
+      color: var(--on-variant);
+      font-size: 11px;
+      font-weight: 700;
+    }
     .muted { color: var(--on-variant); font-size: 13px; }
-    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 14px; }
-    .row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-    input[type="text"], input[type="password"], textarea {
-      width: 100%; padding: 11px 14px; border-radius: 14px;
-      border: 1px solid var(--outline); background: var(--surface);
-      color: var(--on-surface); font: inherit; font-size: 14px;
-    }
-    .list { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
-    .item {
-      display: flex; align-items: center; justify-content: space-between; gap: 12px;
-      padding: 12px 14px; border-radius: var(--radius-md);
-      background: var(--surface-med);
-      transition: background 0.16s;
-    }
-    .item:hover { background: var(--surface-high); }
-    .item-main { display: flex; align-items: center; gap: 12px; min-width: 0; flex: 1; }
-    .badge {
-      font-size: 11px; font-weight: 700; padding: 3px 9px; border-radius: var(--radius-pill);
-      background: var(--primary-container); color: var(--on-primary-container);
-    }
     .truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+    .connect-card {
+      background: var(--surface-container);
+      border-radius: 24px;
+      padding: 18px 20px;
+      margin-bottom: 18px;
+      display: none;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .connect-card.show { display: flex; }
+
+    /* List rows */
+    .stack { display: flex; flex-direction: column; gap: 10px; }
+    .device-row {
+      background: var(--surface-container);
+      border-radius: 20px;
+      padding: 14px 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      transition: background 0.16s var(--ease);
+    }
+    .device-row:hover { background: var(--surface-high); }
+    .device-info {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      min-width: 0;
+      flex: 1 1 200px;
+    }
+    .avatar-tile {
+      width: 44px;
+      height: 44px;
+      border-radius: 16px;
+      background: var(--secondary-container);
+      color: var(--on-secondary-container);
+      display: grid;
+      place-items: center;
+      flex-shrink: 0;
+    }
+    .avatar-tile.video { background: #FCE4EC; color: #AD1457; }
+    .avatar-tile.audio { background: #EDE7F6; color: #5E35B1; }
+    .avatar-tile.image { background: #E8F5E9; color: #2E7D32; }
+    .avatar-tile.archive { background: #FFF3E0; color: #EF6C00; }
+    .avatar-tile.folder { background: var(--primary-container); color: var(--on-primary-container); }
+    [data-theme="dark"] .avatar-tile.video { background: #4A192C; color: #F8BBD0; }
+    [data-theme="dark"] .avatar-tile.audio { background: #311B52; color: #D1C4E9; }
+    [data-theme="dark"] .avatar-tile.image { background: #1B3B24; color: #C8E6C9; }
+    [data-theme="dark"] .avatar-tile.archive { background: #4A2C0A; color: #FFE0B2; }
+
+    .row-title { font-weight: 700; font-size: 14px; color: var(--on-surface); display: flex; align-items: center; gap: 6px; }
+    .row-sub { font-size: 12px; color: var(--on-variant); margin-top: 2px; }
+    .row-actions { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+
+    .empty-box {
+      padding: 30px 18px;
+      text-align: center;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 8px;
+      color: var(--on-variant);
+    }
+    .empty-icon {
+      width: 52px;
+      height: 52px;
+      border-radius: 18px;
+      background: var(--surface-container);
+      color: var(--primary);
+      display: grid;
+      place-items: center;
+      margin-bottom: 4px;
+    }
+
     .dropzone {
-      border: 2px dashed var(--outline); border-radius: var(--radius-md);
-      padding: 20px; text-align: center; cursor: pointer;
-      background: var(--surface); transition: border-color 0.2s, background 0.2s;
+      border: 2px dashed var(--outline-variant);
+      border-radius: 20px;
+      padding: 22px 16px;
+      text-align: center;
+      cursor: pointer;
+      background: var(--surface);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 8px;
+      transition: border-color 0.18s, background 0.18s, transform 0.14s var(--spring);
     }
-    .dropzone.dragover { border-color: var(--primary); background: var(--primary-container); }
-    /* Bottom M3 Navigation Pill */
-    .bottom-nav {
-      position: fixed; left: 50%; transform: translateX(-50%);
-      bottom: max(14px, env(safe-area-inset-bottom));
-      display: flex; gap: 6px; padding: 6px;
-      background: var(--surface-low);
-      border: 1px solid var(--outline);
-      border-radius: var(--radius-pill);
-      box-shadow: 0 8px 28px rgba(0, 0, 0, 0.18);
-      z-index: 40;
+    .dropzone:hover { border-color: var(--primary); }
+    .dropzone.dragover {
+      border-color: var(--primary);
+      background: var(--primary-container);
+      color: var(--on-primary-container);
+      transform: scale(0.99);
     }
-    .nav-btn {
-      border: none; background: transparent; color: var(--on-variant);
-      font: inherit; font-weight: 700; font-size: 13px;
-      padding: 10px 20px; border-radius: var(--radius-pill); cursor: pointer;
-      transition: background 0.2s, color 0.2s, transform 0.15s;
+
+    .m3-input, .m3-textarea {
+      width: 100%;
+      padding: 11px 14px;
+      border-radius: 14px;
+      border: 1.5px solid var(--outline-variant);
+      background: var(--surface);
+      color: var(--on-surface);
+      font: inherit;
+      font-size: 14px;
+      outline: none;
+      transition: border-color 0.16s;
     }
-    .nav-btn.active { background: var(--primary-container); color: var(--on-primary-container); }
-    .tab-pane { display: none; flex-direction: column; gap: 14px; }
+    .m3-input:focus, .m3-textarea:focus { border-color: var(--primary); }
+    .m3-textarea { min-height: 92px; resize: vertical; }
+
+    .chips-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .chip {
+      border: none;
+      cursor: pointer;
+      font: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 7px 13px;
+      border-radius: 999px;
+      background: var(--surface-container);
+      color: var(--on-variant);
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: background 0.16s, color 0.16s;
+    }
+    .chip:hover { background: var(--surface-high); color: var(--on-surface); }
+    .chip.active {
+      background: var(--secondary-container);
+      color: var(--on-secondary-container);
+    }
+    .chip .chip-x {
+      margin-left: 2px;
+      opacity: 0.7;
+      display: inline-grid;
+      place-items: center;
+      border-radius: 50%;
+    }
+    .chip .chip-x:hover { opacity: 1; color: var(--error); }
+
+    .search-pill {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 4px 10px 4px 14px;
+      border-radius: 999px;
+      background: var(--surface-container);
+      flex: 1;
+      min-width: 200px;
+    }
+    .search-pill input {
+      border: none;
+      background: transparent;
+      color: var(--on-surface);
+      font: inherit;
+      flex: 1;
+      padding: 7px 0;
+      outline: none;
+    }
+
+    /* Transfer cards */
+    .tx-card {
+      background: var(--surface-container);
+      border-radius: 22px;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .tx-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    .tx-pill {
+      font-size: 11px;
+      font-weight: 700;
+      padding: 3px 10px;
+      border-radius: 999px;
+      background: var(--surface-highest);
+      color: var(--on-variant);
+    }
+    .tx-pill.done { background: var(--tertiary-container); color: var(--on-tertiary-container); }
+    .tx-pill.active { background: var(--primary-container); color: var(--on-primary-container); }
+    .tx-pill.fail { background: var(--error-container); color: var(--on-error-container); }
+    .progress-track { height: 7px; border-radius: 999px; background: var(--surface-highest); overflow: hidden; }
+    .progress-fill { height: 100%; border-radius: 999px; background: var(--primary); transition: width 0.2s var(--ease); }
+    .tx-text-box { background: var(--surface); border-radius: 14px; padding: 10px 12px; font-size: 13px; word-break: break-word; }
+
+    /* Settings & switches */
+    .setting-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      padding: 10px 0;
+    }
+    .setting-row + .setting-row { border-top: 1px solid var(--surface-high); }
+    .setting-label { font-weight: 600; font-size: 14px; color: var(--on-surface); }
+    .setting-desc { font-size: 12px; color: var(--on-variant); margin-top: 2px; }
+
+    .m3-switch { position: relative; width: 52px; height: 32px; flex-shrink: 0; cursor: pointer; }
+    .m3-switch input { opacity: 0; width: 0; height: 0; position: absolute; }
+    .m3-track {
+      position: absolute;
+      inset: 0;
+      border-radius: 999px;
+      background: var(--surface-highest);
+      border: 2px solid var(--outline);
+      transition: background 0.18s var(--ease), border-color 0.18s var(--ease);
+    }
+    .m3-thumb {
+      position: absolute;
+      top: 50%;
+      left: 6px;
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      background: var(--outline);
+      transform: translateY(-50%);
+      transition: left 0.18s var(--spring), width 0.18s var(--spring), height 0.18s var(--spring), background 0.18s;
+    }
+    .m3-switch input:checked + .m3-track { background: var(--primary); border-color: var(--primary); }
+    .m3-switch input:checked + .m3-track .m3-thumb {
+      left: 24px;
+      width: 22px;
+      height: 22px;
+      background: var(--on-primary);
+    }
+
+    .segmented {
+      display: inline-flex;
+      background: var(--surface-container);
+      border-radius: 999px;
+      padding: 3px;
+      gap: 2px;
+    }
+    .seg-btn {
+      border: none;
+      background: transparent;
+      color: var(--on-variant);
+      font: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 7px 13px;
+      border-radius: 999px;
+      cursor: pointer;
+      transition: background 0.16s, color 0.16s;
+    }
+    .seg-btn.active { background: var(--secondary-container); color: var(--on-secondary-container); }
+
+    .credit-item {
+      background: var(--surface-container);
+      border-radius: 18px;
+      padding: 12px 15px;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .credit-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .tab-pane { display: none; flex-direction: column; gap: 16px; }
     .tab-pane.active { display: flex; }
-    /* Fullscreen Media Lightbox (DirectStream) */
+
+    /* Mobile bottom bar */
+    .bottom-bar {
+      position: fixed;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      background: var(--surface-low);
+      padding: 8px 8px max(10px, env(safe-area-inset-bottom));
+      display: flex;
+      justify-content: space-around;
+      align-items: center;
+      z-index: 35;
+      box-shadow: 0 -1px 0 var(--surface-high);
+    }
+    .bnav-item {
+      border: none;
+      background: transparent;
+      color: var(--on-variant);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 4px;
+      cursor: pointer;
+      font: inherit;
+      font-size: 11px;
+      font-weight: 600;
+      flex: 1;
+      max-width: 96px;
+      position: relative;
+    }
+    .bnav-pill {
+      width: 64px;
+      height: 32px;
+      border-radius: 999px;
+      display: grid;
+      place-items: center;
+      position: relative;
+      transition: background 0.2s var(--ease), color 0.2s var(--ease), transform 0.14s var(--spring);
+    }
+    .bnav-item:active .bnav-pill { transform: scale(0.92); }
+    .bnav-item.active { color: var(--on-surface); }
+    .bnav-item.active .bnav-pill {
+      background: var(--secondary-container);
+      color: var(--on-secondary-container);
+    }
+
+    /* Dialogs */
+    .dialog-backdrop {
+      position: fixed;
+      inset: 0;
+      background: var(--scrim);
+      display: none;
+      place-items: center;
+      padding: 16px;
+      z-index: 80;
+      backdrop-filter: blur(2px);
+    }
+    .dialog-backdrop.open { display: grid; }
+    .dialog {
+      width: min(500px, 100%);
+      max-height: 86dvh;
+      overflow-y: auto;
+      background: var(--surface-low);
+      color: var(--on-surface);
+      border-radius: 28px;
+      padding: 22px 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      box-shadow: 0 20px 56px rgba(0, 0, 0, 0.28);
+      animation: dlgIn 0.2s var(--spring);
+    }
+    .dialog.wide { width: min(680px, 100%); }
+    @keyframes dlgIn {
+      from { opacity: 0; transform: scale(0.94) translateY(8px); }
+      to { opacity: 1; transform: scale(1) translateY(0); }
+    }
+    .dialog h3 { margin: 0; font-size: 19px; font-weight: 700; letter-spacing: -0.01em; }
+    .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; flex-wrap: wrap; }
+
+    .check-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 9px 12px;
+      border-radius: 14px;
+      background: var(--surface-container);
+      cursor: pointer;
+    }
+    .check-row input[type="checkbox"] { width: 17px; height: 17px; accent-color: var(--primary); }
+
+    .qr-frame {
+      background: #FFFFFF;
+      border-radius: 22px;
+      padding: 16px;
+      width: 236px;
+      height: 236px;
+      margin: 4px auto;
+      display: grid;
+      place-items: center;
+    }
+    .qr-frame svg { width: 100%; height: 100%; display: block; }
+
+    /* Media lightbox */
     .lightbox {
-      position: fixed; inset: 0; background: rgba(10, 12, 16, 0.96);
-      display: none; flex-direction: column; z-index: 90;
+      position: fixed;
+      inset: 0;
+      background: rgba(10, 13, 18, 0.96);
+      display: none;
+      flex-direction: column;
+      z-index: 95;
     }
     .lightbox.open { display: flex; }
     .lb-bar {
-      display: flex; align-items: center; justify-content: space-between;
-      padding: 12px 18px; color: #fff; background: rgba(0,0,0,0.45);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 18px;
+      color: #F6F8FC;
+      background: rgba(0, 0, 0, 0.45);
     }
-    .lb-body { flex: 1; display: grid; place-items: center; padding: 12px; overflow: hidden; }
-    .lb-body video, .lb-body img { max-width: 100%; max-height: 86dvh; border-radius: 12px; }
-    .lb-body audio { width: min(520px, 92vw); }
-    .toast {
-      position: fixed; top: 18px; left: 50%; transform: translateX(-50%) translateY(-80px);
-      background: var(--on-surface); color: var(--surface);
-      padding: 10px 18px; border-radius: var(--radius-pill); font-size: 13px; font-weight: 600;
-      z-index: 100; transition: transform 0.25s cubic-bezier(.2,1.2,.4,1);
+    .lb-body { flex: 1; display: grid; place-items: center; padding: 14px; overflow: hidden; }
+    .lb-body video, .lb-body img { max-width: 100%; max-height: 86dvh; border-radius: 14px; background: #000; }
+    .lb-body audio { width: min(540px, 92vw); }
+
+    .snackbar {
+      position: fixed;
+      left: 50%;
+      bottom: 84px;
+      transform: translateX(-50%) translateY(20px);
+      opacity: 0;
+      pointer-events: none;
+      background: var(--on-surface);
+      color: var(--surface);
+      padding: 11px 18px;
+      border-radius: 14px;
+      font-size: 13px;
+      font-weight: 600;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
+      z-index: 100;
+      transition: opacity 0.2s, transform 0.24s var(--spring);
     }
-    .toast.show { transform: translateX(-50%) translateY(0); }
+    .snackbar.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+    @media (min-width: 840px) { .snackbar { bottom: 26px; } }
   </style>
 </head>
 <body>
-  <div class="shell">
-    <header class="topbar">
-      <div class="brand">
-        <div class="logo">⚡</div>
-        <div>
-          <h1 id="deviceTitle">DirectDrop</h1>
-          <div class="sub" id="deviceSub">Checking local server…</div>
-        </div>
-      </div>
-      <div class="top-actions">
-        <div class="status-pill offline" id="statusPill">
-          <svg id="morphSvg" width="20" height="20" viewBox="-1.15 -1.15 2.3 2.3" aria-hidden="true">
-            <path id="morphPath" fill="currentColor" d="M 0 -0.5 A 0.5 0.5 0 1 0 0.001 -0.5 Z"></path>
-          </svg>
-          <span id="statusText">Connecting…</span>
-        </div>
-        <button class="btn tonal" id="btnFullscreen" title="Toggle Fullscreen (F11)">⛶ Fullscreen</button>
-        <button class="btn icon-only" id="btnTheme" title="Toggle Light/Dark Theme">◐</button>
-      </div>
-    </header>
+  <div class="app-scaffold">
+    
+    <aside class="nav-rail" aria-label="Desktop Navigation">
+      <div class="rail-brand" id="railLogo" title="DirectDrop"></div>
+      <button class="rail-item active" data-tab="share">
+        <div class="rail-pill" data-ic="wifi_tethering"></div>
+        <span>Share</span>
+      </button>
+      <button class="rail-item" data-tab="files">
+        <div class="rail-pill" data-ic="folder"></div>
+        <span>Files</span>
+      </button>
+      <button class="rail-item" data-tab="transfers">
+        <div class="rail-pill" data-ic="swap_vert"><span class="nav-badge" id="railTxBadge">0</span></div>
+        <span>Transfers</span>
+      </button>
+      <button class="rail-item" data-tab="settings">
+        <div class="rail-pill" data-ic="settings"></div>
+        <span>Settings</span>
+      </button>
+      <div class="rail-spacer"></div>
+      <button class="rail-foot-btn" id="railInfoBtn" title="Developer &amp; Credits"></button>
+      <button class="rail-foot-btn" id="railFsBtn" title="Toggle Fullscreen (F11)"></button>
+      <button class="rail-foot-btn" id="railThemeBtn" title="Toggle Theme"></button>
+    </aside>
 
-    <!-- GitHub Pages / Remote Host Cross-Connect Banner -->
-    <section class="card" id="ghPagesCard" style="display:none;">
-      <h2>Cross-Platform LAN Connect <span class="badge">GitHub Pages / Remote Mode</span></h2>
-      <p class="muted" style="margin:0 0 12px;">
-        You are viewing DirectDrop in standalone web mode (GitHub Pages). Enter your PC or Android DirectDrop LAN address below to connect directly at full Wi-Fi speed—or click <strong>Fullscreen</strong> above for a zero-edge app experience.
-      </p>
-      <div class="row">
-        <input type="text" id="lanHostInput" placeholder="e.g. http://192.168.1.10:8765" style="flex:1; min-width:220px;" />
-        <button class="btn primary" id="btnConnectLan">Connect / Open LAN UI</button>
-      </div>
-      <p class="muted" id="ghHint" style="margin:10px 0 0;"></p>
-    </section>
-
-    <!-- TAB 1: SHARE & NEARBY DEVICES -->
-    <section class="tab-pane active" id="tab-share">
-      <div class="grid-2">
-        <div class="card">
-          <h2>Nearby Devices <button class="btn" id="btnRefreshDevices">↻ Refresh</button></h2>
-          <div class="muted">Android &amp; PC DirectDrop devices on the same Wi-Fi</div>
-          <div class="list" id="devicesList"></div>
-        </div>
-        <div class="card">
-          <h2>Quick Upload &amp; Clipboard</h2>
-          <div class="dropzone" id="dropzone">
-            <strong>Drop files here</strong> or click to upload to shared folder
-            <input type="file" id="fileInput" multiple style="display:none;" />
-          </div>
-          <div style="margin-top:12px; display:flex; gap:8px;">
-            <input type="text" id="pasteInput" placeholder="Paste text or link to save on host…" />
-            <button class="btn tonal" id="btnSendPaste">Save</button>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- TAB 2: SHARED FILES & DIRECTSTREAM -->
-    <section class="tab-pane" id="tab-files">
-      <div class="card">
-        <h2>
-          <span id="breadcrumb">Shared Folders</span>
-          <span class="row">
-            <button class="btn" id="btnUpDir" style="display:none;">↑ Up</button>
-            <button class="btn tonal" id="btnZipFolder">⇩ Download ZIP</button>
+    
+    <main class="main-area">
+      
+      <header class="top-app-bar">
+        <div class="app-bar-left">
+          <div class="mobile-mark" id="mobileLogo"></div>
+          <h1 class="app-bar-title" id="appBarTitle">DirectDrop</h1>
+          <span class="platform-chip offline" id="platformChip">
+            <span class="dot"></span>
+            <span id="platformChipText">Detecting…</span>
           </span>
-        </h2>
-        <div class="row" style="margin-bottom:10px;">
-          <input type="text" id="searchInput" placeholder="Search files across shared folders…" style="flex:1;" />
-          <button class="btn" id="btnSearch">Search</button>
         </div>
-        <div class="list" id="filesList"></div>
-      </div>
-    </section>
+        <div class="app-bar-actions">
+          <button class="icon-btn" id="btnTopQr" title="Show Pairing QR"></button>
+          <button class="icon-btn" id="btnTopInfo" title="Developer &amp; Credits"></button>
+          <button class="icon-btn" id="btnTopFs" title="Fullscreen Mode (F11)"></button>
+          <button class="icon-btn" id="btnTopTheme" title="Toggle Theme"></button>
+        </div>
+      </header>
 
-    <!-- TAB 3: ABOUT / CREDITS -->
-    <section class="tab-pane" id="tab-about">
-      <div class="card">
-        <h2>DirectDrop v2.1.1 <span class="badge">Cross-Platform</span></h2>
-        <p class="muted">
-          Fast, lightweight local Wi-Fi file sharing and media streaming between Android, Linux, Windows, and any browser. Zero cloud uploads. Zero external dependencies.
-        </p>
-        <div class="list">
-          <div class="item"><div class="item-main"><strong>Developer</strong></div><span class="muted">mgxarnab (@aosp_arnab)</span></div>
-          <div class="item"><div class="item-main"><strong>Protocol</strong></div><span class="muted">dd-e2e-v1 (ECDH P-256 + AES-256-GCM)</span></div>
-          <div class="item"><div class="item-main"><strong>Fullscreen Mode</strong></div><span class="muted">Press F11 or tap Fullscreen for edge-to-edge view</span></div>
-          <div class="item"><div class="item-main"><strong>Open-Source Credits</strong></div><span class="muted">SpotCast, matan-h/Transfer, LocalSend, Material 3 Expressive</span></div>
+      
+      <section class="connect-card" id="connectCard">
+        <div class="section-head">
+          <h2 class="section-title" id="connectTitle">Connect to Server</h2>
+          <button class="btn tonal sm" id="btnAutoDetectAgain"></button>
         </div>
-      </div>
-    </section>
+        <div class="muted" id="connectDesc">
+          Run <code>python3 desktop/run.py</code> on your PC (auto-detected on port 8765), or enter a DirectDrop LAN address below.
+        </div>
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          <input class="m3-input" type="text" id="lanHostInput" placeholder="http://192.168.1.10:8765" style="flex:1; min-width:220px;" />
+          <button class="btn primary" id="btnConnectLan"></button>
+        </div>
+      </section>
+
+      
+      <section class="tab-pane active" id="tab-share">
+        <div class="hero-card">
+          <div class="hero-top">
+            <div class="status-pill warn" id="statusPill">
+              <svg class="morph" viewBox="-1.15 -1.15 2.3 2.3" aria-hidden="true">
+                <path id="morphPath" fill="currentColor" d="M 0 -0.5 A 0.5 0.5 0 1 0 0.001 -0.5 Z"></path>
+              </svg>
+              <span id="statusText">Checking Wi-Fi…</span>
+            </div>
+            <div class="status-pill" id="hostModePill" style="font-size:12px; padding:5px 12px;">
+              <span id="hostModeText">Detecting desktop…</span>
+            </div>
+          </div>
+
+          <div class="hero-main">
+            <div class="hero-identity">
+              <div class="hero-device-row">
+                <h2 class="hero-device-name" id="heroDeviceName">DirectDrop</h2>
+                <button class="hero-edit-btn" id="btnHeroRename" title="Rename Device" style="display:none;"></button>
+              </div>
+              <div class="hero-url-row">
+                <span class="hero-url-text" id="heroUrlText">Waiting for local host…</span>
+                <button class="mini-pill-btn" id="btnCopyUrl" title="Copy LAN Address"></button>
+                <button class="mini-pill-btn" id="btnHeroQr" title="QR Code"></button>
+              </div>
+            </div>
+
+            <div class="hero-actions">
+              <button class="btn hero-primary" id="btnHeroScan"></button>
+              <button class="btn hero-btn" id="btnHeroManual"></button>
+              <button class="btn hero-btn" id="btnHeroSendText"></button>
+            </div>
+          </div>
+        </div>
+
+        <div class="share-grid">
+          <div class="m3-card">
+            <div class="section-head">
+              <h2 class="section-title">
+                <span>Nearby Devices</span>
+                <span class="count-badge" id="devCount">0</span>
+              </h2>
+              <button class="btn sm" id="btnRefreshDevices"></button>
+            </div>
+            <div class="stack" id="devicesList"></div>
+          </div>
+
+          <div class="m3-card">
+            <div class="section-head">
+              <h2 class="section-title">Quick Upload &amp; Clipboard</h2>
+            </div>
+            <div class="dropzone" id="dropzone">
+              <div class="empty-icon" id="dropIcon"></div>
+              <strong style="font-size:14px;">Drop files here or click to upload</strong>
+              <span class="muted">Uploads directly to the active shared folder</span>
+              <input type="file" id="quickUploadInput" multiple style="display:none;" />
+            </div>
+            <div style="display:flex; gap:8px; margin-top:4px;">
+              <input class="m3-input" type="text" id="pasteInput" placeholder="Paste text or link to save on host…" />
+              <button class="btn tonal" id="btnSavePaste"></button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      
+      <section class="tab-pane" id="tab-files">
+        <div class="m3-card">
+          <div class="section-head">
+            <div class="chips-row" id="rootsChips"></div>
+            <div class="row-actions">
+              <button class="btn tonal sm" id="btnAddFolder" style="display:none;"></button>
+              <button class="btn sm" id="btnOpenDownloads" style="display:none;"></button>
+              <button class="btn sm" id="btnZipFolder"></button>
+              <button class="icon-btn tonal" id="btnFilesRefresh" title="Refresh"></button>
+            </div>
+          </div>
+
+          <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
+            <div class="search-pill">
+              <span id="searchIconWrap" style="color:var(--on-variant);"></span>
+              <input type="text" id="searchInput" placeholder="Search files across shared folders…" />
+              <button class="mini-pill-btn" id="btnClearSearch" style="display:none;" title="Clear"></button>
+            </div>
+            <div class="chips-row" id="typeFilterChips">
+              <button class="chip active" data-filter="all">All</button>
+              <button class="chip" data-filter="video">Video</button>
+              <button class="chip" data-filter="audio">Audio</button>
+              <button class="chip" data-filter="image">Images</button>
+              <button class="chip" data-filter="doc">Docs</button>
+            </div>
+          </div>
+
+          <div class="section-head" style="padding-top:2px;">
+            <div class="muted truncate" id="breadcrumb" style="font-weight:600;">Shared Folders</div>
+            <button class="btn sm" id="btnUpDir" style="display:none;"></button>
+          </div>
+
+          <div class="stack" id="filesList"></div>
+        </div>
+      </section>
+
+      
+      <section class="tab-pane" id="tab-transfers">
+        <div class="m3-card">
+          <div class="section-head">
+            <h2 class="section-title">
+              <span>Transfers</span>
+              <span class="count-badge" id="txCount">0</span>
+            </h2>
+            <div class="row-actions">
+              <button class="btn sm" id="btnTxOpenDownloads" style="display:none;"></button>
+              <button class="btn sm" id="btnClearTx" style="display:none;"></button>
+            </div>
+          </div>
+          <div class="stack" id="transfersList"></div>
+        </div>
+      </section>
+
+      
+      <section class="tab-pane" id="tab-settings">
+        <div class="settings-grid">
+          <div class="m3-card">
+            <h2 class="section-title">Device &amp; Interface</h2>
+            <div class="setting-row" id="setAliasRow">
+              <div style="flex:1; min-width:0;">
+                <div class="setting-label">Device Name</div>
+                <div class="setting-desc">Visible to Android &amp; PC devices on Wi-Fi</div>
+                <div style="display:flex; gap:8px; margin-top:8px;">
+                  <input class="m3-input" type="text" id="setAliasInput" placeholder="Device name" />
+                  <button class="btn tonal sm" id="btnSaveAlias">Save</button>
+                </div>
+              </div>
+            </div>
+            <div class="setting-row">
+              <div>
+                <div class="setting-label">Theme</div>
+                <div class="setting-desc">Light, dark, or system default</div>
+              </div>
+              <div class="segmented" id="themeSegmented">
+                <button class="seg-btn" data-theme-opt="light">Light</button>
+                <button class="seg-btn" data-theme-opt="dark">Dark</button>
+                <button class="seg-btn" data-theme-opt="system">Auto</button>
+              </div>
+            </div>
+            <div class="setting-row">
+              <div>
+                <div class="setting-label">Status Animation</div>
+                <div class="setting-desc">Animated morphing status indicator</div>
+              </div>
+              <label class="m3-switch">
+                <input type="checkbox" id="swAnimations" checked />
+                <span class="m3-track"><span class="m3-thumb"></span></span>
+              </label>
+            </div>
+            <div class="setting-row">
+              <div>
+                <div class="setting-label">Fullscreen</div>
+                <div class="setting-desc">Hide browser chrome (F11)</div>
+              </div>
+              <button class="btn tonal sm" id="btnSetFullscreen"></button>
+            </div>
+            <div class="setting-row" id="setHistoryRow">
+              <div>
+                <div class="setting-label">Save Transfer History</div>
+                <div class="setting-desc">Remember completed transfers on this device</div>
+              </div>
+              <label class="m3-switch">
+                <input type="checkbox" id="swHistory" checked />
+                <span class="m3-track"><span class="m3-thumb"></span></span>
+              </label>
+            </div>
+          </div>
+
+          <div class="m3-card" id="hostSecurityCard">
+            <h2 class="section-title">Receiving &amp; Local Security</h2>
+            <div class="setting-row">
+              <div>
+                <div class="setting-label">Quick Save Mode</div>
+                <div class="setting-desc">Auto-accept incoming transfers</div>
+              </div>
+              <div class="segmented" id="qsSegmented">
+                <button class="seg-btn" data-qs="off">Off</button>
+                <button class="seg-btn" data-qs="trusted">Trusted</button>
+                <button class="seg-btn" data-qs="all">All</button>
+              </div>
+            </div>
+            <div class="setting-row">
+              <div>
+                <div class="setting-label">Receive PIN / Passcode</div>
+                <div class="setting-desc" id="pinStatusDesc">Require a PIN before accepting transfers (inspired by LocalSend)</div>
+              </div>
+              <div class="row-actions">
+                <button class="btn tonal sm" id="btnSetPin">Set PIN</button>
+                <button class="btn danger sm" id="btnClearPin" style="display:none;">Clear</button>
+              </div>
+            </div>
+            <div class="setting-row">
+              <div>
+                <div class="setting-label">Shared Folder Password</div>
+                <div class="setting-desc" id="pwStatusDesc">Require password for LAN browsers &amp; curl</div>
+              </div>
+              <div class="row-actions">
+                <button class="btn tonal sm" id="btnSetDrivePw">Set Password</button>
+                <button class="btn danger sm" id="btnClearDrivePw" style="display:none;">Clear</button>
+              </div>
+            </div>
+            <div class="setting-row">
+              <div>
+                <div class="setting-label">Read-Only Shared Folders</div>
+                <div class="setting-desc">Block uploads, clipboard pastes, and deletes</div>
+              </div>
+              <label class="m3-switch">
+                <input type="checkbox" id="swReadOnly" />
+                <span class="m3-track"><span class="m3-thumb"></span></span>
+              </label>
+            </div>
+            <div class="setting-row">
+              <div>
+                <div class="setting-label">IP Approval</div>
+                <div class="setting-desc">Manually allow or block LAN browser clients</div>
+              </div>
+              <label class="m3-switch">
+                <input type="checkbox" id="swIpApprove" />
+                <span class="m3-track"><span class="m3-thumb"></span></span>
+              </label>
+            </div>
+            <div class="setting-row">
+              <div style="flex:1; min-width:0;">
+                <div class="setting-label">Downloads Folder</div>
+                <div class="setting-desc truncate" id="saveDirDesc">~/Downloads/DirectDrop</div>
+              </div>
+              <button class="btn sm" id="btnPickSaveDir">Change</button>
+            </div>
+            <div id="clientsSection" style="display:none; padding-top:6px;">
+              <div class="setting-label" style="margin-bottom:8px;">LAN Browser Clients</div>
+              <div class="stack" id="clientsList"></div>
+            </div>
+          </div>
+
+          <div class="m3-card" id="clientNoticeCard" style="display:none;">
+            <h2 class="section-title">LAN Client Mode</h2>
+            <div class="muted">
+              Connected to a remote host. Host settings (PIN, Quick Save, shared folders, IP approval) are managed on that device.
+            </div>
+          </div>
+
+          
+          <div class="m3-card" style="grid-column: 1 / -1;">
+            <div class="section-head">
+              <h2 class="section-title">Credits</h2>
+              <span class="count-badge">v2.1.1 · GPL-3.0</span>
+            </div>
+            <div class="stack">
+              <div class="credit-item">
+                <div class="credit-head">
+                  <strong>mgxarnab</strong>
+                  <span class="row-actions">
+                    <a class="credit-link" href="https://github.com/MGXARNAB/DirectDrop" target="_blank" rel="noopener">GitHub</a>
+                    <span class="muted">·</span>
+                    <a class="credit-link" href="https://instagram.com/aosp_arnab" target="_blank" rel="noopener">@aosp_arnab</a>
+                  </span>
+                </div>
+                <span class="muted">Developer</span>
+              </div>
+              <div class="credit-item">
+                <div class="credit-head">
+                  <a class="credit-link" href="https://github.com/Cyberkillert/SpotCast" target="_blank" rel="noopener">SpotCast</a>
+                </div>
+                <span class="muted">Shared folders, HTTP 206 media streaming, streaming ZIP, and CLI workflows.</span>
+              </div>
+              <div class="credit-item">
+                <div class="credit-head">
+                  <a class="credit-link" href="https://github.com/matan-h/Transfer" target="_blank" rel="noopener">matan-h/Transfer</a>
+                </div>
+                <span class="muted">Upstream LAN file server behind SpotCast (IP approval, password auth, paste, curl).</span>
+              </div>
+              <div class="credit-item">
+                <div class="credit-head">
+                  <a class="credit-link" href="https://github.com/localsend/localsend" target="_blank" rel="noopener">LocalSend</a>
+                </div>
+                <span class="muted">LAN discovery, selective file acceptance, Quick Save, and Receive PIN / passcode inspiration.</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    
+    <nav class="bottom-bar" aria-label="Mobile Navigation">
+      <button class="bnav-item active" data-tab="share">
+        <div class="bnav-pill" data-ic="wifi_tethering"></div>
+        <span>Share</span>
+      </button>
+      <button class="bnav-item" data-tab="files">
+        <div class="bnav-pill" data-ic="folder"></div>
+        <span>Files</span>
+      </button>
+      <button class="bnav-item" data-tab="transfers">
+        <div class="bnav-pill" data-ic="swap_vert"><span class="nav-badge" id="mobTxBadge">0</span></div>
+        <span>Transfers</span>
+      </button>
+      <button class="bnav-item" data-tab="settings">
+        <div class="bnav-pill" data-ic="settings"></div>
+        <span>Settings</span>
+      </button>
+    </nav>
   </div>
 
-  <nav class="bottom-nav" aria-label="Primary Navigation">
-    <button class="nav-btn active" data-tab="share">⚡ Share</button>
-    <button class="nav-btn" data-tab="files">📁 Files</button>
-    <button class="nav-btn" data-tab="about">ℹ Info</button>
-  </nav>
+  <input type="file" id="peerSendFileInput" multiple style="display:none;" />
 
-  <!-- DirectStream Fullscreen Media Lightbox -->
+  <div class="dialog-backdrop" id="dialogBackdrop">
+    <div class="dialog" id="dialogBox" role="dialog" aria-modal="true"></div>
+  </div>
+
   <div class="lightbox" id="lightbox">
     <div class="lb-bar">
       <strong id="lbTitle" class="truncate">Preview</strong>
-      <div class="row">
-        <button class="btn tonal" id="lbFsBtn">⛶ Fullscreen</button>
-        <button class="btn danger" id="lbCloseBtn">✕ Close</button>
+      <div class="row-actions">
+        <button class="btn tonal sm" id="lbFsBtn"></button>
+        <button class="btn danger sm" id="lbCloseBtn"></button>
       </div>
     </div>
     <div class="lb-body" id="lbBody"></div>
   </div>
 
-  <div class="toast" id="toast"></div>
+  <div class="snackbar" id="snackbar"></div>
 
   <script>
   (() => {
     const $ = (id) => document.getElementById(id);
-    let apiBase = "";
-    let isLocalMode = false;
-    let currentPath = "";
-    let morphActive = false;
 
-    function toast(msg) {
-      const t = $("toast");
-      t.textContent = msg;
-      t.classList.add("show");
-      clearTimeout(toast._tm);
-      toast._tm = setTimeout(() => t.classList.remove("show"), 2600);
-    }
-
-    // ---- Theme Persistence ----
-    const savedTheme = localStorage.getItem("dd_theme") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
-    document.documentElement.setAttribute("data-theme", savedTheme);
-    $("btnTheme").onclick = () => {
-      const nxt = document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";
-      document.documentElement.setAttribute("data-theme", nxt);
-      localStorage.setItem("dd_theme", nxt);
+    // Icons
+    const ICONS = {
+      logo: '<path d="M12 3L5 10h4.5v6h5v-6H19L12 3zm-6 16v2h12v-2H6z"/>',
+      wifi_tethering: '<path d="M12 11c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm6 2c0-3.31-2.69-6-6-6s-6 2.69-6 6c0 2.22 1.21 4.15 3 5.19l1-1.74c-1.19-.7-2-1.97-2-3.45 0-2.21 1.79-4 4-4s4 1.79 4 4c0 1.48-.81 2.75-2 3.45l1 1.74c1.79-1.04 3-2.97 3-5.19zM12 3C6.48 3 2 7.48 2 13c0 3.7 2.01 6.92 4.99 8.65l1-1.73C5.61 18.53 4 15.96 4 13c0-4.42 3.58-8 8-8s8 3.58 8 8c0 2.96-1.61 5.53-4 6.92l1 1.73c2.99-1.73 5-4.95 5-8.65 0-5.52-4.48-10-10-10z"/>',
+      folder: '<path d="M10 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z"/>',
+      swap_vert: '<path d="M16 17.01V10h-2v7.01h-3L15 21l4-3.99h-3zM9 3L5 6.99h3V14h2V6.99h3L9 3z"/>',
+      settings: '<path d="M19.14 12.94c.04-.31.06-.63.06-.94s-.02-.63-.06-.94l2.03-1.58a.5.5 0 00.12-.64l-1.92-3.32a.5.5 0 00-.61-.22l-2.39.96a7.2 7.2 0 00-1.62-.94l-.36-2.54a.49.49 0 00-.49-.42h-3.84a.49.49 0 00-.49.42l-.36 2.54c-.59.24-1.13.56-1.62.94l-2.39-.96a.5.5 0 00-.61.22L2.71 8.84a.5.5 0 00.12.64l2.03 1.58c-.04.31-.06.63-.06.94s.02.63.06.94l-2.03 1.58a.5.5 0 00-.12.64l1.92 3.32a.5.5 0 00.61.22l2.39-.96c.49.38 1.03.7 1.62.94l.36 2.54c.05.24.25.42.49.42h3.84c.24 0 .44-.18.49-.42l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96a.5.5 0 00.61-.22l1.92-3.32a.5.5 0 00-.12-.64l-2.03-1.58zM12 15.6A3.6 3.6 0 1115.6 12 3.6 3.6 0 0112 15.6z"/>',
+      info: '<path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z"/>',
+      qr: '<path d="M3 11h8V3H3v8zm2-6h4v4H5V5zm8-2v8h8V3h-8zm6 6h-4V5h4v4zM3 21h8v-8H3v8zm2-6h4v4H5v-4zm13-2h-2v2h2v-2zm2 2h-2v2h2v-2zm-2 2h-2v2h2v-2zm2 2h-2v2h2v-2zm-4-4h-2v2h2v-2zm0 4h-2v2h2v-2zm2-2h-2v2h2v-2z"/>',
+      fullscreen: '<path d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z"/>',
+      fullscreen_exit: '<path d="M5 16h3v3h2v-5H5v2zm3-8H5v2h5V5H8v3zm6 11h2v-3h3v-2h-5v5zm2-11V5h-2v5h5V8h-3z"/>',
+      dark_mode: '<path d="M12 3a9 9 0 109 9c0-.46-.04-.92-.1-1.36a5.39 5.39 0 01-4.4 2.26 5.403 5.403 0 01-3.14-9.8c-.44-.06-.9-.1-1.36-.1z"/>',
+      light_mode: '<path d="M12 7a5 5 0 100 10 5 5 0 000-10zm0-5a1 1 0 011 1v2a1 1 0 01-2 0V3a1 1 0 011-1zm0 16a1 1 0 011 1v2a1 1 0 01-2 0v-2a1 1 0 011-1zm9-7a1 1 0 010 2h-2a1 1 0 010-2h2zM5 11a1 1 0 010 2H3a1 1 0 010-2h2zm13.36-5.36a1 1 0 010 1.41l-1.41 1.41a1 1 0 11-1.41-1.41l1.41-1.41a1 1 0 011.41 0zM7.05 16.95a1 1 0 010 1.41l-1.41 1.41a1 1 0 11-1.41-1.41l1.41-1.41a1 1 0 011.41 0zm11.31 2.82a1 1 0 01-1.41 0l-1.41-1.41a1 1 0 111.41-1.41l1.41 1.41a1 1 0 010 1.41zM7.05 7.05a1 1 0 01-1.41 0L4.23 5.64a1 1 0 111.41-1.41l1.41 1.41a1 1 0 010 1.41z"/>',
+      copy: '<path d="M16 1H4c-1.1 0-2 .9-2 2v14h2V3h12V1zm3 4H8c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h11c1.1 0 2-.9 2-2V7c0-1.1-.9-2-2-2zm0 16H8V7h11v14z"/>',
+      radar: '<path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 18c-4.41 0-8-3.59-8-8s3.59-8 8-8 8 3.59 8 8-3.59 8-8 8zm0-14c-3.31 0-6 2.69-6 6s2.69 6 6 6 6-2.69 6-6-2.69-6-6-6zm0 10c-2.21 0-4-1.79-4-4s1.79-4 4-4 4 1.79 4 4-1.79 4-4 4zm0-6a2 2 0 100 4 2 2 0 000-4z"/>',
+      send: '<path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z"/>',
+      chat: '<path d="M20 2H4c-1.1 0-2 .9-2 2v18l4-4h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-2 10H6v-2h12v2zm0-3H6V7h12v2z"/>',
+      phone: '<path d="M17 1.01L7 1c-1.1 0-2 .9-2 2v18c0 1.1.9 2 2 2h10c1.1 0 2-.9 2-2V3c0-1.1-.9-1.99-2-1.99zM17 19H7V5h10v14z"/>',
+      laptop: '<path d="M20 18c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2H4c-1.1 0-2 .9-2 2v10c0 1.1.9 2 2 2H0v2h24v-2h-4zM4 6h16v10H4V6z"/>',
+      star: '<path d="M12 17.27L18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z"/>',
+      star_outline: '<path d="M22 9.24l-7.19-.62L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21 12 17.27 18.18 21l-1.63-7.03L22 9.24zM12 15.4l-3.76 2.27 1-4.28-3.32-2.88 4.38-.38L12 6.1l1.71 4.04 4.38.38-3.32 2.88 1 4.28L12 15.4z"/>',
+      upload: '<path d="M9 16h6v-6h4l-7-7-7 7h4v6zm-4 2h14v2H5v-2z"/>',
+      download: '<path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/>',
+      zip: '<path d="M20 6h-8l-2-2H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm-6 10h-2v-2h2v2zm0-4h-2v-2h2v2zm0-4h-2V6h2v2z"/>',
+      video: '<path d="M18 4l2 4h-3l-2-4h-2l2 4h-3l-2-4H8l2 4H7L5 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V4h-4z"/>',
+      audio: '<path d="M12 3v10.55c-.59-.34-1.27-.55-2-.55-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4V7h4V3h-6z"/>',
+      image: '<path d="M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z"/>',
+      file: '<path d="M14 2H6c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V8l-6-6zm2 16H8v-2h8v2zm0-4H8v-2h8v2zm-3-5V3.5L18.5 9H13z"/>',
+      play: '<path d="M8 5v14l11-7z"/>',
+      trash: '<path d="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"/>',
+      refresh: '<path d="M17.65 6.35A7.958 7.958 0 0012 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08A5.99 5.99 0 0112 18c-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"/>',
+      search: '<path d="M15.5 14h-.79l-.28-.27A6.471 6.471 0 0016 9.5 6.5 6.5 0 109.5 16c1.61 0 3.09-.59 4.23-1.57l.27.28v.79l5 4.99L20.49 19l-4.99-5zm-6 0C7.01 14 5 11.99 5 9.5S7.01 5 9.5 5 14 7.01 14 9.5 11.99 14 9.5 14z"/>',
+      close: '<path d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/>',
+      add: '<path d="M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"/>',
+      edit: '<path d="M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a1 1 0 000-1.41l-2.34-2.34a1 1 0 00-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"/>',
+      arrow_up: '<path d="M4 12l1.41 1.41L11 7.83V20h2V7.83l5.58 5.59L20 12l-8-8-8 8z"/>',
+      arrow_down: '<path d="M20 12l-1.41-1.41L13 16.17V4h-2v12.17l-5.58-5.59L4 12l8 8 8-8z"/>',
+      open_new: '<path d="M19 19H5V5h7V3H5a2 2 0 00-2 2v14a2 2 0 002 2h14c1.1 0 2-.9 2-2v-7h-2v7zM14 3v2h3.59l-9.83 9.83 1.41 1.41L19 6.41V10h2V3h-7z"/>',
+      link: '<path d="M3.9 12c0-1.71 1.39-3.1 3.1-3.1h4V7H7c-2.76 0-5 2.24-5 5s2.24 5 5 5h4v-1.9H7c-1.71 0-3.1-1.39-3.1-3.1zM8 13h8v-2H8v2zm9-6h-4v1.9h4c1.71 0 3.1 1.39 3.1 3.1s-1.39 3.1-3.1 3.1h-4V17h4c2.76 0 5-2.24 5-5s-2.24-5-5-5z"/>',
     };
 
-    // ---- Inbuilt Fullscreen Mode (Works on LAN AND GitHub Pages, Zero Browser Edges) ----
+    function ic(name, cls = "") {
+      return `<svg class="ic ${cls}" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name] || ICONS.file}</svg>`;
+    }
+
+    function esc(s) {
+      return String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    }
+
+    function fmtBytes(n) {
+      if (!n || n <= 0) return "0 B";
+      const u = ["B", "KB", "MB", "GB", "TB"];
+      let i = 0, v = Number(n);
+      while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+      return (v >= 100 || i === 0 ? v.toFixed(0) : v.toFixed(1)) + " " + u[i];
+    }
+
+    function parsePeerBaseUrl(raw) {
+      let s = (raw || "").trim();
+      if (!s) return "";
+      if (!/^https?:\/\//i.test(s)) s = "http://" + s;
+      try {
+        const u = new URL(s);
+        const port = u.port || "8765";
+        return `${u.protocol}//${u.hostname}:${port}`;
+      } catch {
+        return s.replace(/\/+$/, "");
+      }
+    }
+
+    function toast(msg) {
+      const el = $("snackbar");
+      el.textContent = msg;
+      el.classList.add("show");
+      clearTimeout(toast._tm);
+      toast._tm = setTimeout(() => el.classList.remove("show"), 2600);
+    }
+
+    // Platform detection
+    function detectClientPlatform() {
+      const ua = navigator.userAgent || "";
+      const uad = navigator.userAgentData;
+      const finePointer = matchMedia("(hover: hover) and (pointer: fine)").matches;
+      let os = "Device";
+      let isDesktop = finePointer && window.innerWidth >= 840;
+      if (uad && uad.platform) {
+        os = uad.platform;
+        isDesktop = !uad.mobile;
+      } else if (/Android/i.test(ua)) {
+        os = "Android"; isDesktop = false;
+      } else if (/iPhone|iPad|iPod/i.test(ua)) {
+        os = /iPad/i.test(ua) ? "iPadOS" : "iOS"; isDesktop = false;
+      } else if (/Windows/i.test(ua)) {
+        os = "Windows"; isDesktop = true;
+      } else if (/Mac OS X|Macintosh/i.test(ua)) {
+        os = "macOS"; isDesktop = true;
+      } else if (/CrOS/i.test(ua)) {
+        os = "ChromeOS"; isDesktop = true;
+      } else if (/Linux/i.test(ua)) {
+        os = "Linux"; isDesktop = true;
+      }
+      return { os, isDesktop, label: isDesktop ? `${os} Desktop` : `${os} Mobile` };
+    }
+
+    const CLIENT = detectClientPlatform();
+    document.body.classList.toggle("is-desktop", CLIENT.isDesktop);
+
+    const state = {
+      apiBase: "",
+      connected: false,
+      isHost: false,
+      info: null,
+      scanning: false,
+      devices: [],
+      roots: [],
+      transfers: [],
+      pendingOffers: [],
+      clients: [],
+      settings: null,
+      currentPath: "",
+      searchQuery: "",
+      typeFilter: "all",
+      fileEntries: [],
+      activeTab: "share",
+      shownOfferIds: new Set(),
+      shownPinIds: new Set(),
+      pendingSendPeer: null,
+      animationsEnabled: true,
+      dialogToken: 0,
+      detecting: false,
+    };
+
+    // Static icons
+    $("railLogo").innerHTML = ic("logo", "lg");
+    $("mobileLogo").innerHTML = ic("logo");
+    document.querySelectorAll("[data-ic]").forEach((el) => {
+      const badge = el.querySelector(".nav-badge");
+      el.innerHTML = ic(el.dataset.ic) + (badge ? badge.outerHTML : "");
+    });
+    $("btnTopQr").innerHTML = ic("qr");
+    $("btnTopInfo").innerHTML = ic("info");
+    $("railInfoBtn").innerHTML = ic("info");
+    $("btnHeroQr").innerHTML = ic("qr", "sm");
+    $("btnCopyUrl").innerHTML = ic("copy", "sm");
+    $("btnHeroRename").innerHTML = ic("edit", "sm");
+    $("btnHeroScan").innerHTML = `${ic("radar", "sm")}<span>Scan Subnet</span>`;
+    $("btnHeroManual").innerHTML = `${ic("link", "sm")}<span>Manual IP</span>`;
+    $("btnHeroSendText").innerHTML = `${ic("chat", "sm")}<span>Send Text</span>`;
+    $("btnRefreshDevices").innerHTML = `${ic("refresh", "sm")}<span>Refresh</span>`;
+    $("dropIcon").innerHTML = ic("upload", "lg");
+    $("btnSavePaste").innerHTML = `${ic("send", "sm")}<span>Save</span>`;
+    $("btnAddFolder").innerHTML = `${ic("add", "sm")}<span>Add Folder</span>`;
+    $("btnOpenDownloads").innerHTML = `${ic("folder", "sm")}<span>Downloads</span>`;
+    $("btnZipFolder").innerHTML = `${ic("zip", "sm")}<span>ZIP</span>`;
+    $("btnFilesRefresh").innerHTML = ic("refresh", "sm");
+    $("searchIconWrap").innerHTML = ic("search", "sm");
+    $("btnClearSearch").innerHTML = ic("close", "sm");
+    $("btnUpDir").innerHTML = `${ic("arrow_up", "sm")}<span>Up</span>`;
+    $("btnTxOpenDownloads").innerHTML = `${ic("folder", "sm")}<span>Downloads</span>`;
+    $("btnClearTx").innerHTML = `${ic("trash", "sm")}<span>Clear Done</span>`;
+    $("btnAutoDetectAgain").innerHTML = `${ic("radar", "sm")}<span>Auto-Detect Desktop</span>`;
+    $("btnConnectLan").innerHTML = `${ic("open_new", "sm")}<span>Connect</span>`;
+    $("lbFsBtn").innerHTML = `${ic("fullscreen", "sm")}<span>Fullscreen</span>`;
+    $("lbCloseBtn").innerHTML = `${ic("close", "sm")}<span>Close</span>`;
+
+    // Theme
+    let themePref = localStorage.getItem("dd_theme_pref") || "system";
+    function applyTheme(pref) {
+      themePref = pref;
+      localStorage.setItem("dd_theme_pref", pref);
+      const resolved = pref === "system" ? (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light") : pref;
+      document.documentElement.setAttribute("data-theme", resolved);
+      $("metaThemeColor").setAttribute("content", resolved === "dark" ? "#101318" : "#F6F8FC");
+      const iconHtml = ic(resolved === "dark" ? "light_mode" : "dark_mode");
+      $("btnTopTheme").innerHTML = iconHtml;
+      $("railThemeBtn").innerHTML = iconHtml;
+      $("themeSegmented").querySelectorAll(".seg-btn").forEach((b) => {
+        b.classList.toggle("active", b.dataset.themeOpt === pref);
+      });
+    }
+    function cycleTheme() {
+      const cur = document.documentElement.getAttribute("data-theme");
+      applyTheme(cur === "dark" ? "light" : "dark");
+    }
+    applyTheme(themePref);
+    $("btnTopTheme").onclick = cycleTheme;
+    $("railThemeBtn").onclick = cycleTheme;
+    $("themeSegmented").querySelectorAll(".seg-btn").forEach((b) => {
+      b.onclick = () => applyTheme(b.dataset.themeOpt);
+    });
+
+    // Fullscreen
     function isFullscreen() {
       return !!(document.fullscreenElement || document.webkitFullscreenElement);
     }
-    function updateFsUi() {
+    function updateFsIcons() {
       const fs = isFullscreen();
       document.body.classList.toggle("is-fullscreen", fs);
-      $("btnFullscreen").textContent = fs ? "🗗 Exit Fullscreen" : "⛶ Fullscreen";
+      const ico = ic(fs ? "fullscreen_exit" : "fullscreen");
+      $("btnTopFs").innerHTML = ico;
+      $("railFsBtn").innerHTML = ico;
+      $("btnSetFullscreen").innerHTML = `${ic(fs ? "fullscreen_exit" : "fullscreen", "sm")}<span>${fs ? "Exit Fullscreen" : "Enter Fullscreen"}</span>`;
     }
-    async function toggleFullscreen(targetEl) {
-      const el = targetEl || document.documentElement;
+    async function toggleFullscreen(target) {
+      const el = target || document.documentElement;
       try {
         if (!isFullscreen()) {
           if (el.requestFullscreen) await el.requestFullscreen({ navigationUI: "hide" });
@@ -350,51 +1546,55 @@
           if (document.exitFullscreen) await document.exitFullscreen();
           else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
         }
-      } catch (e) {
-        toast("Fullscreen blocked by browser — press F11");
+      } catch {
+        toast("Press F11 to toggle fullscreen");
       }
-      updateFsUi();
+      updateFsIcons();
     }
-    $("btnFullscreen").onclick = () => toggleFullscreen(document.documentElement);
+    updateFsIcons();
+    $("btnTopFs").onclick = () => toggleFullscreen(document.documentElement);
+    $("railFsBtn").onclick = () => toggleFullscreen(document.documentElement);
+    $("btnSetFullscreen").onclick = () => toggleFullscreen(document.documentElement);
     $("lbFsBtn").onclick = () => toggleFullscreen($("lightbox"));
-    document.addEventListener("fullscreenchange", updateFsUi);
-    document.addEventListener("webkitfullscreenchange", updateFsUi);
+    document.addEventListener("fullscreenchange", updateFsIcons);
+    document.addEventListener("webkitfullscreenchange", updateFsIcons);
     document.addEventListener("keydown", (e) => {
       if (e.key === "F11") { e.preventDefault(); toggleFullscreen(document.documentElement); }
-      if (e.key === "Escape" && $("lightbox").classList.contains("open")) closeLightbox();
+      if (e.key === "Escape") {
+        if ($("lightbox").classList.contains("open")) closeLightbox();
+        else if ($("dialogBackdrop").classList.contains("open")) closeDialog();
+      }
     });
 
-    // ---- M3 Expressive 7-Shape Morphing Status Indicator (1300ms/shape, matches Android & PC) ----
+    // Morphing status indicator
     const SAMPLES = 96;
     const COS = new Float32Array(SAMPLES), SIN = new Float32Array(SAMPLES);
     for (let k = 0; k < SAMPLES; k++) {
       const th = (2 * Math.PI * k) / SAMPLES;
       COS[k] = Math.cos(th); SIN[k] = Math.sin(th);
     }
-    function makeScallop(lobes, baseR, amp, sharp) {
+    const scallop = (lobes, baseR, amp, sharp) => {
       const a = new Float32Array(SAMPLES);
       for (let k = 0; k < SAMPLES; k++) {
-        const u = 0.5 + 0.5 * Math.cos(lobes * (2 * Math.PI * k) / SAMPLES);
-        a[k] = baseR + amp * Math.pow(u, sharp);
+        a[k] = baseR + amp * Math.pow(0.5 + 0.5 * Math.cos(lobes * (2 * Math.PI * k) / SAMPLES), sharp);
       }
       return a;
-    }
-    function makeSquircle(p, scale) {
+    };
+    const squircle = (p, scale) => {
       const a = new Float32Array(SAMPLES);
       for (let k = 0; k < SAMPLES; k++) {
-        const ac = Math.abs(COS[k]), as = Math.abs(SIN[k]);
-        a[k] = scale / Math.pow(Math.pow(ac, p) + Math.pow(as, p), 1 / p);
+        a[k] = scale / Math.pow(Math.pow(Math.abs(COS[k]), p) + Math.pow(Math.abs(SIN[k]), p), 1 / p);
       }
       return a;
-    }
+    };
     const SHAPES = [
-      makeScallop(10, 0.72, 0.25, 0.65),
-      makeScallop(9, 0.80, 0.16, 0.55),
-      makeScallop(5, 0.80, 0.17, 0.70),
-      makeScallop(2, 0.64, 0.30, 0.65),
-      makeScallop(8, 0.74, 0.23, 0.60),
-      makeScallop(4, 0.68, 0.28, 0.58),
-      makeSquircle(3.6, 0.82),
+      scallop(10, 0.72, 0.25, 0.65),
+      scallop(9, 0.80, 0.16, 0.55),
+      scallop(5, 0.80, 0.17, 0.70),
+      scallop(2, 0.64, 0.30, 0.65),
+      scallop(8, 0.74, 0.23, 0.60),
+      scallop(4, 0.68, 0.28, 0.58),
+      squircle(3.6, 0.82),
     ];
     function springEase(t) {
       if (t <= 0) return 0; if (t >= 1) return 1;
@@ -405,8 +1605,8 @@
     }
     let morphStart = performance.now();
     function tickMorph(now) {
-      if (morphActive) {
-        const stepMs = 1300;
+      if (state.connected && state.animationsEnabled) {
+        const stepMs = state.scanning ? 900 : 1300;
         const g = ((now - morphStart) / stepMs) % SHAPES.length;
         const iA = Math.floor(g), iB = (iA + 1) % SHAPES.length;
         const lt = g - iA, m = springEase(lt);
@@ -417,207 +1617,1113 @@
         for (let k = 0; k < SAMPLES; k++) {
           const r = rA[k] + (rB[k] - rA[k]) * m;
           const x0 = r * COS[k], y0 = r * SIN[k];
-          const x = (x0 * ca - y0 * sa).toFixed(3), y = (x0 * sa + y0 * ca).toFixed(3);
-          d += (k === 0 ? "M" : "L") + x + " " + y + " ";
+          d += (k === 0 ? "M" : "L") + (x0 * ca - y0 * sa).toFixed(3) + " " + (x0 * sa + y0 * ca).toFixed(3) + " ";
         }
         $("morphPath").setAttribute("d", d + "Z");
+      } else {
+        $("morphPath").setAttribute("d", "M 0 -0.52 A 0.52 0.52 0 1 0 0.001 -0.52 Z");
       }
       requestAnimationFrame(tickMorph);
     }
     requestAnimationFrame(tickMorph);
 
-    // ---- Tabs ----
-    document.querySelectorAll(".nav-btn").forEach((btn) => {
-      btn.onclick = () => {
-        document.querySelectorAll(".nav-btn").forEach((b) => b.classList.remove("active"));
-        document.querySelectorAll(".tab-pane").forEach((p) => p.classList.remove("active"));
-        btn.classList.add("active");
-        $("tab-" + btn.dataset.tab).classList.add("active");
-        if (btn.dataset.tab === "files" && isLocalMode) loadFiles(currentPath);
+    // Navigation
+    function switchTab(tab) {
+      state.activeTab = tab;
+      document.querySelectorAll("[data-tab]").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
+      document.querySelectorAll(".tab-pane").forEach((p) => p.classList.toggle("active", p.id === "tab-" + tab));
+      if (tab === "files" && state.connected) loadFiles(state.currentPath, state.searchQuery);
+    }
+    document.querySelectorAll("[data-tab]").forEach((b) => {
+      b.onclick = () => switchTab(b.dataset.tab);
+    });
+
+    // Dialogs
+    function openDialog(html, wide = false) {
+      state.dialogToken++;
+      const box = $("dialogBox");
+      box.className = "dialog" + (wide ? " wide" : "");
+      box.innerHTML = html;
+      $("dialogBackdrop").classList.add("open");
+      return state.dialogToken;
+    }
+    function closeDialog() {
+      state.dialogToken++;
+      $("dialogBackdrop").classList.remove("open");
+      $("dialogBox").innerHTML = "";
+    }
+    $("dialogBackdrop").onclick = (e) => {
+      if (e.target === $("dialogBackdrop")) closeDialog();
+    };
+
+    function openCreditsDialog() {
+      openDialog(`
+        <h3>About DirectDrop</h3>
+        <div class="muted">v2.1.1 · Local LAN file sharing &amp; media streaming · GPL-3.0</div>
+        <div class="stack">
+          <div class="credit-item">
+            <div class="credit-head">
+              <strong>mgxarnab</strong>
+              <span class="row-actions">
+                <a class="credit-link" href="https://github.com/MGXARNAB/DirectDrop" target="_blank" rel="noopener">GitHub</a>
+                <span class="muted">·</span>
+                <a class="credit-link" href="https://instagram.com/aosp_arnab" target="_blank" rel="noopener">@aosp_arnab</a>
+              </span>
+            </div>
+            <div class="muted">Developer</div>
+          </div>
+          <div class="credit-item">
+            <div class="credit-head"><a class="credit-link" href="https://github.com/Cyberkillert/SpotCast" target="_blank" rel="noopener">SpotCast</a></div>
+            <div class="muted">Shared folders, HTTP 206 media streaming, streaming ZIP, and CLI workflows.</div>
+          </div>
+          <div class="credit-item">
+            <div class="credit-head"><a class="credit-link" href="https://github.com/matan-h/Transfer" target="_blank" rel="noopener">matan-h/Transfer</a></div>
+            <div class="muted">Upstream LAN file server behind SpotCast (IP approval, password auth, paste, curl).</div>
+          </div>
+          <div class="credit-item">
+            <div class="credit-head"><a class="credit-link" href="https://github.com/localsend/localsend" target="_blank" rel="noopener">LocalSend</a></div>
+            <div class="muted">LAN discovery, selective file acceptance, Quick Save, and Receive PIN / passcode inspiration.</div>
+          </div>
+        </div>
+        <div class="dialog-actions">
+          <button class="btn primary" id="dlgCreditsDone">Close</button>
+        </div>
+      `);
+      $("dlgCreditsDone").onclick = closeDialog;
+    }
+    $("btnTopInfo").onclick = openCreditsDialog;
+    $("railInfoBtn").onclick = openCreditsDialog;
+
+    async function apiFetch(path, opts = {}) {
+      return fetch((state.apiBase || "") + path, opts);
+    }
+
+    // Local server auto-detection
+    async function probeServer(baseUrl, timeoutMs = 1400) {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+      try {
+        const res = await fetch(baseUrl + "/api/v1/info", {
+          signal: ctrl.signal,
+          headers: { Accept: "application/json" },
+        });
+        if (!res.ok) return null;
+        const info = await res.json();
+        if (info && info.app === "DirectDrop") return { baseUrl, info };
+      } catch {
+        return null;
+      } finally {
+        clearTimeout(timer);
+      }
+      return null;
+    }
+
+    async function autoDetectDesktop(manualUrl = "", silent = false) {
+      if (state.detecting) return false;
+      state.detecting = true;
+      try {
+        const isGhOrFile = location.hostname.endsWith("github.io") || location.protocol === "file:";
+        const candidates = [];
+        if (manualUrl) {
+          candidates.push(manualUrl.replace(/\/+$/, ""));
+        } else {
+          if (!isGhOrFile) candidates.push("");
+          candidates.push("http://127.0.0.1:8765", "http://localhost:8765", "http://127.0.0.1:8766");
+          const saved = localStorage.getItem("dd_last_lan_host");
+          if (saved && !candidates.includes(saved)) candidates.push(saved);
+        }
+
+        if (!silent) $("platformChipText").textContent = `${CLIENT.label} · Scanning…`;
+        for (const cand of candidates) {
+          const hit = await probeServer(cand, cand === "" ? 2000 : 1100);
+          if (hit) {
+            state.apiBase = hit.baseUrl;
+            state.connected = true;
+            state.info = hit.info;
+            state.isHost = !!hit.info.isHost;
+            if (hit.baseUrl) localStorage.setItem("dd_last_lan_host", hit.baseUrl);
+            $("connectCard").classList.remove("show");
+            await pollState();
+            loadFiles("");
+            if (isGhOrFile && hit.baseUrl) {
+              toast(`Auto-detected ${hit.info.os || "Desktop"} server (${hit.info.deviceName})`);
+            }
+            return true;
+          }
+        }
+
+        state.connected = false;
+        state.isHost = false;
+        renderOfflineState(isGhOrFile);
+        return false;
+      } finally {
+        state.detecting = false;
+      }
+    }
+
+    function renderOfflineState(isGh) {
+      $("connectCard").classList.add("show");
+      $("platformChip").classList.add("offline");
+      $("platformChipText").textContent = `${CLIENT.label} · Standalone`;
+      $("statusPill").className = "status-pill stopped";
+      $("statusText").textContent = isGh ? "GitHub Pages Hub" : "Server Offline";
+      $("hostModeText").textContent = CLIENT.label;
+      $("heroDeviceName").textContent = "DirectDrop";
+      $("heroUrlText").textContent = "Start desktop/run.py or enter LAN IP";
+      if (document.activeElement !== $("lanHostInput") && !$("lanHostInput").value) {
+        $("lanHostInput").value = localStorage.getItem("dd_last_lan_host") || "http://192.168.1.10:8765";
+      }
+      $("btnHeroRename").style.display = "none";
+      $("btnHeroScan").style.display = "none";
+      $("btnHeroManual").style.display = "none";
+      $("btnHeroSendText").style.display = "none";
+      $("btnAddFolder").style.display = "none";
+      $("btnOpenDownloads").style.display = "none";
+      $("btnTxOpenDownloads").style.display = "none";
+      $("btnClearTx").style.display = "none";
+      $("hostSecurityCard").style.display = "none";
+      $("clientNoticeCard").style.display = "none";
+      $("setAliasRow").style.display = "none";
+      $("setHistoryRow").style.display = "none";
+      renderDevices();
+      renderTransfers();
+    }
+
+    $("btnAutoDetectAgain").onclick = async () => {
+      toast("Scanning for local DirectDrop desktop server…");
+      const ok = await autoDetectDesktop("", false);
+      if (!ok) toast("No local DirectDrop server running on port 8765");
+    };
+
+    $("btnConnectLan").onclick = async () => {
+      const url = parsePeerBaseUrl($("lanHostInput").value);
+      if (!url) return;
+      localStorage.setItem("dd_last_lan_host", url);
+      const isLocalLoopback = /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(url);
+      if (location.protocol === "https:" && url.startsWith("http://") && !isLocalLoopback) {
+        window.location.href = url;
+        return;
+      }
+      const ok = await autoDetectDesktop(url, false);
+      if (!ok) toast("Could not reach DirectDrop at " + url);
+    };
+
+    // State polling
+    async function pollState() {
+      if (!state.connected) return;
+      try {
+        const res = await apiFetch("/api/v1/state");
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        const data = await res.json();
+        state.info = data.info;
+        state.isHost = !!data.info.isHost;
+        state.scanning = !!data.scanning;
+        state.devices = data.devices || [];
+        state.roots = data.roots || [];
+        state.transfers = data.transfers || [];
+        state.pendingOffers = data.pendingOffers || [];
+        state.clients = data.clients || [];
+        if (data.settings) {
+          state.settings = data.settings;
+          state.animationsEnabled = !!data.settings.animationsEnabled;
+        }
+        renderAll();
+        checkIncomingModals();
+      } catch {
+        // Silent retry on next tick
+      }
+    }
+
+    setInterval(() => {
+      if (state.connected) pollState();
+    }, 1800);
+
+    // Background auto-detect retry if user starts DirectDrop PC after opening GitHub Pages
+    setInterval(() => {
+      if (!state.connected && !document.hidden) autoDetectDesktop("", true);
+    }, 8000);
+
+    function renderAll() {
+      const info = state.info || {};
+      const onlineLan = !!info.lanIp;
+
+      $("platformChip").classList.toggle("offline", !onlineLan);
+      $("platformChipText").textContent = `${CLIENT.label}${state.isHost ? " · Host" : " · Client"}`;
+
+      $("statusPill").className = "status-pill" + (onlineLan ? "" : " warn");
+      $("statusText").textContent = state.scanning ? "Scanning Wi-Fi…" : (onlineLan ? "Live on Wi-Fi" : "Localhost Only");
+      $("hostModeText").textContent = `${info.os || CLIENT.os} · Port ${info.port || 8765}`;
+
+      $("heroDeviceName").textContent = info.deviceName || "DirectDrop";
+      $("heroUrlText").textContent = info.lanUrl || location.origin;
+
+      const hostDisp = state.isHost ? "inline-flex" : "none";
+      $("btnHeroRename").style.display = state.isHost ? "grid" : "none";
+      $("btnHeroScan").style.display = hostDisp;
+      $("btnHeroManual").style.display = hostDisp;
+      $("btnHeroSendText").style.display = hostDisp;
+      $("btnAddFolder").style.display = hostDisp;
+      $("btnOpenDownloads").style.display = hostDisp;
+      $("btnTxOpenDownloads").style.display = hostDisp;
+      $("btnClearTx").style.display = hostDisp;
+      $("hostSecurityCard").style.display = state.isHost ? "flex" : "none";
+      $("clientNoticeCard").style.display = state.connected && !state.isHost ? "flex" : "none";
+      $("setAliasRow").style.display = state.isHost ? "flex" : "none";
+      $("setHistoryRow").style.display = state.isHost ? "flex" : "none";
+
+      const activeCount = state.transfers.filter((t) => t.state === "TRANSFERRING" || t.state === "PENDING_APPROVAL").length;
+      ["railTxBadge", "mobTxBadge"].forEach((id) => {
+        const el = $(id);
+        if (!el) return;
+        el.textContent = String(activeCount);
+        el.classList.toggle("show", activeCount > 0);
+      });
+
+      renderDevices();
+      renderRootChips();
+      renderTransfers();
+      renderSettings();
+    }
+
+    function renderDevices() {
+      const box = $("devicesList");
+      $("devCount").textContent = String(state.devices.length);
+      if (!state.devices.length) {
+        box.innerHTML = `
+          <div class="empty-box">
+            <div class="empty-icon">${ic("radar", "lg")}</div>
+            <strong>No nearby devices yet</strong>
+            <div class="muted" style="max-width:340px;">
+              Open DirectDrop on Android or another PC on the same Wi-Fi, or tap <strong>Scan Subnet</strong> if your router blocks multicast.
+            </div>
+          </div>`;
+        return;
+      }
+      box.innerHTML = state.devices.map((d) => {
+        const isAndroid = /android/i.test(d.os || "");
+        const devIcon = isAndroid ? "phone" : "laptop";
+        const baseUrl = `http://${d.ip}:${d.port}`;
+        return `
+          <div class="device-row">
+            <div class="device-info">
+              <div class="avatar-tile">${ic(devIcon, "lg")}</div>
+              <div style="min-width:0;">
+                <div class="row-title">
+                  <span class="truncate">${esc(d.name)}</span>
+                  ${d.trusted ? `<span style="color:var(--primary);" title="Trusted device">${ic("star", "sm")}</span>` : ""}
+                </div>
+                <div class="row-sub truncate">${esc(d.os || "Device")} · ${esc(d.ip)}:${d.port}</div>
+              </div>
+            </div>
+            <div class="row-actions">
+              ${state.isHost ? `
+                <button class="btn primary sm" data-act="send-files" data-url="${esc(baseUrl)}" data-name="${esc(d.name)}">${ic("send", "sm")}<span>Send</span></button>
+                <button class="btn tonal sm" data-act="send-text" data-url="${esc(baseUrl)}" data-name="${esc(d.name)}">${ic("chat", "sm")}<span>Text</span></button>
+                <button class="btn sm" data-act="browse" data-url="${esc(baseUrl)}" data-name="${esc(d.name)}">${ic("folder", "sm")}<span>Browse</span></button>
+                ${d.deviceId ? `<button class="icon-btn" data-act="trust" data-id="${esc(d.deviceId)}" data-trusted="${d.trusted ? "1" : "0"}" title="${d.trusted ? "Remove trust" : "Trust device"}">${ic(d.trusted ? "star" : "star_outline")}</button>` : ""}
+              ` : `
+                <a class="btn tonal sm" href="${esc(baseUrl)}" target="_blank" rel="noopener">${ic("open_new", "sm")}<span>Open</span></a>
+              `}
+            </div>
+          </div>`;
+      }).join("");
+
+      box.querySelectorAll("[data-act]").forEach((btn) => {
+        btn.onclick = () => {
+          const act = btn.dataset.act;
+          if (act === "send-files") triggerPeerFileSend(btn.dataset.url, btn.dataset.name);
+          else if (act === "send-text") openSendTextDialog(btn.dataset.url, btn.dataset.name);
+          else if (act === "browse") openRemoteBrowserDialog(btn.dataset.url, btn.dataset.name);
+          else if (act === "trust") toggleTrustDevice(btn.dataset.id, btn.dataset.trusted !== "1");
+        };
+      });
+    }
+
+    function renderRootChips() {
+      const row = $("rootsChips");
+      const activeRoot = state.currentPath ? state.currentPath.split("/")[0] : "";
+      let html = `<button class="chip ${!activeRoot ? "active" : ""}" data-root="">All Folders</button>`;
+      for (const r of state.roots) {
+        const isAct = activeRoot === r.name;
+        html += `<button class="chip ${isAct ? "active" : ""}" data-root="${esc(r.name)}">
+          ${ic("folder", "sm")}<span>${esc(r.name)}</span>
+          ${state.isHost ? `<span class="chip-x" data-rm-root="${esc(r.name)}" title="Unshare">${ic("close", "sm")}</span>` : ""}
+        </button>`;
+      }
+      row.innerHTML = html;
+      row.querySelectorAll("[data-root]").forEach((b) => {
+        b.onclick = (e) => {
+          if (e.target.closest("[data-rm-root]")) return;
+          loadFiles(b.dataset.root, "");
+        };
+      });
+      row.querySelectorAll("[data-rm-root]").forEach((x) => {
+        x.onclick = async (e) => {
+          e.stopPropagation();
+          await apiFetch("/api/drive/roots/remove", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ name: x.dataset.rmRoot }),
+          });
+          toast("Removed shared folder");
+          await pollState();
+          loadFiles("", "");
+        };
+      });
+    }
+
+    // Shared folders
+    async function loadFiles(vpath, query = "") {
+      if (!state.connected) return;
+      state.currentPath = vpath || "";
+      state.searchQuery = query || "";
+      $("breadcrumb").textContent = state.currentPath ? `Shared Folders / ${state.currentPath.split("/").join(" / ")}` : "Shared Folders";
+      $("btnUpDir").style.display = state.currentPath ? "inline-flex" : "none";
+      renderRootChips();
+
+      const qs = new URLSearchParams();
+      if (state.currentPath) qs.set("path", state.currentPath);
+      if (state.searchQuery) qs.set("q", state.searchQuery);
+      try {
+        const res = await apiFetch("/api/drive/files?" + qs.toString());
+        if (!res.ok) {
+          $("filesList").innerHTML = `<div class="empty-box"><strong>Could not load files</strong><span class="muted">HTTP ${res.status}</span></div>`;
+          return;
+        }
+        const data = await res.json();
+        state.fileEntries = data.entries || [];
+        renderFileEntries();
+      } catch {
+        $("filesList").innerHTML = `<div class="empty-box"><strong>Connection lost</strong></div>`;
+      }
+    }
+
+    function renderFileEntries() {
+      const box = $("filesList");
+      const flt = state.typeFilter;
+      const list = flt === "all"
+        ? state.fileEntries
+        : state.fileEntries.filter((e) => e.kind === "folder" || e.kind === flt);
+
+      if (!list.length) {
+        box.innerHTML = `
+          <div class="empty-box">
+            <div class="empty-icon">${ic("folder", "lg")}</div>
+            <strong>No files here</strong>
+            <span class="muted">${state.isHost ? "Click Add Folder above or drop files on the Share tab." : "No matching files in this shared folder."}</span>
+          </div>`;
+        return;
+      }
+
+      const ro = state.settings && state.settings.readOnly;
+      box.innerHTML = list.map((e) => {
+        const isDir = e.kind === "folder";
+        const iconName = isDir ? "folder" : e.kind === "video" ? "video" : e.kind === "audio" ? "audio" : e.kind === "image" ? "image" : e.kind === "archive" ? "zip" : "file";
+        const streamable = ["video", "audio", "image"].includes(e.kind);
+        const dlUrl = `${state.apiBase}/api/drive/download?path=${encodeURIComponent(e.path)}`;
+        return `
+          <div class="device-row">
+            <div class="device-info" style="cursor:${isDir || streamable ? "pointer" : "default"};" data-f-act="${isDir ? "open" : (streamable ? "stream" : "")}" data-path="${esc(e.path)}" data-kind="${esc(e.kind)}" data-name="${esc(e.name)}">
+              <div class="avatar-tile ${esc(e.kind)}">${ic(iconName, "lg")}</div>
+              <div style="min-width:0;">
+                <div class="row-title"><span class="truncate">${esc(e.name)}</span></div>
+                <div class="row-sub">${isDir ? "Folder" : fmtBytes(e.size)}</div>
+              </div>
+            </div>
+            <div class="row-actions">
+              ${streamable ? `<button class="btn tonal sm" data-f-act="stream" data-path="${esc(e.path)}" data-kind="${esc(e.kind)}" data-name="${esc(e.name)}">${ic("play", "sm")}<span>Play</span></button>` : ""}
+              ${!isDir ? `<a class="btn sm" href="${dlUrl}" download>${ic("download", "sm")}<span>Save</span></a>` : ""}
+              ${(!ro && state.currentPath) ? `<button class="icon-btn" data-f-act="delete" data-path="${esc(e.path)}" data-name="${esc(e.name)}" title="Delete">${ic("trash", "sm")}</button>` : ""}
+            </div>
+          </div>`;
+      }).join("");
+
+      box.querySelectorAll("[data-f-act]").forEach((el) => {
+        el.onclick = () => {
+          const act = el.dataset.fAct;
+          if (act === "open") loadFiles(el.dataset.path, "");
+          else if (act === "stream") openLightbox(el.dataset.name, el.dataset.kind, el.dataset.path);
+          else if (act === "delete") confirmDeleteFile(el.dataset.path, el.dataset.name);
+        };
+      });
+    }
+
+    $("typeFilterChips").querySelectorAll(".chip").forEach((c) => {
+      c.onclick = () => {
+        state.typeFilter = c.dataset.filter;
+        $("typeFilterChips").querySelectorAll(".chip").forEach((b) => b.classList.toggle("active", b === c));
+        renderFileEntries();
       };
     });
 
-    function fmtBytes(n) {
-      if (!n || n <= 0) return "0 B";
-      const u = ["B", "KB", "MB", "GB", "TB"];
-      let i = 0, v = n;
-      while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
-      return (v >= 100 || i === 0 ? v.toFixed(0) : v.toFixed(1)) + " " + u[i];
-    }
-
-    // ---- Detect Local LAN Server vs GitHub Pages ----
-    async function initConnection(customBase) {
-      apiBase = customBase ? customBase.replace(/\/+$/, "") : "";
-      const isGh = location.hostname.endsWith("github.io") || location.protocol === "file:";
-      try {
-        const res = await fetch((apiBase || "") + "/api/v1/info", { headers: { Accept: "application/json" } });
-        if (!res.ok) throw new Error("HTTP " + res.status);
-        const info = await res.json();
-        if (info.app !== "DirectDrop") throw new Error("Not DirectDrop");
-        isLocalMode = true;
-        morphActive = true;
-        $("ghPagesCard").style.display = "none";
-        $("deviceTitle").textContent = info.deviceName || "DirectDrop";
-        $("deviceSub").textContent = `${info.os || "LAN"} · Port ${info.port || location.port || 8765} · ${info.protocol || "dd-e2e-v1"}`;
-        $("statusPill").classList.remove("offline");
-        $("statusText").textContent = "Live on Wi-Fi";
-        loadDevices();
-        loadFiles("");
-      } catch (err) {
-        isLocalMode = false;
-        morphActive = false;
-        $("ghPagesCard").style.display = "block";
-        $("statusPill").classList.add("offline");
-        $("statusText").textContent = isGh ? "Web Hub (GitHub Pages)" : "Offline";
-        $("deviceSub").textContent = isGh ? "Connect to your PC or Android DirectDrop LAN address" : "Start DirectDrop PC or Android to go live";
-        const savedHost = localStorage.getItem("dd_last_lan_host") || "http://192.168.1.10:8765";
-        if (!$("lanHostInput").value) $("lanHostInput").value = savedHost;
-        if (location.protocol === "https:") {
-          $("ghHint").textContent = "Note: HTTPS pages cannot fetch plain HTTP LAN APIs directly due to browser security—clicking Connect opens your local DirectDrop server directly in full-speed mode.";
-        }
-      }
-    }
-
-    $("btnConnectLan").onclick = () => {
-      let url = ($("lanHostInput").value || "").trim();
-      if (!url) return;
-      if (!/^https?:\/\//i.test(url)) url = "http://" + url;
-      localStorage.setItem("dd_last_lan_host", url);
-      if (location.protocol === "https:" && url.startsWith("http://")) {
-        window.location.href = url;
-      } else {
-        initConnection(url);
-      }
+    $("searchInput").oninput = () => {
+      const v = $("searchInput").value.trim();
+      $("btnClearSearch").style.display = v ? "grid" : "none";
+      clearTimeout(loadFiles._st);
+      loadFiles._st = setTimeout(() => loadFiles(state.currentPath, v), 260);
+    };
+    $("btnClearSearch").onclick = () => {
+      $("searchInput").value = "";
+      $("btnClearSearch").style.display = "none";
+      loadFiles(state.currentPath, "");
+    };
+    $("btnUpDir").onclick = () => {
+      const parts = state.currentPath.split("/").filter(Boolean);
+      parts.pop();
+      loadFiles(parts.join("/"), "");
+    };
+    $("btnFilesRefresh").onclick = () => loadFiles(state.currentPath, state.searchQuery);
+    $("btnZipFolder").onclick = () => {
+      if (!state.connected) return toast("Connect to a DirectDrop server first");
+      window.location.href = `${state.apiBase}/api/drive/zip?path=${encodeURIComponent(state.currentPath)}`;
     };
 
-    // ---- Nearby Devices ----
-    async function loadDevices() {
-      if (!isLocalMode) return;
-      const box = $("devicesList");
-      try {
-        const res = await fetch(apiBase + "/api/v1/devices");
-        const data = await res.json();
-        const devs = data.devices || [];
-        if (!devs.length) {
-          box.innerHTML = `<div class="muted" style="padding:10px 0;">No other DirectDrop devices detected yet. Make sure both devices are on the same Wi-Fi.</div>`;
-          return;
-        }
-        box.innerHTML = devs.map((d) => `
-          <div class="item">
-            <div class="item-main">
-              <span>${/android/i.test(d.os) ? "📱" : "💻"}</span>
-              <div class="truncate">
-                <strong>${esc(d.name)}</strong>
-                <div class="muted">${esc(d.os)} · ${esc(d.ip)}:${d.port}</div>
-              </div>
-            </div>
-            <a class="btn tonal" href="http://${esc(d.ip)}:${d.port}" target="_blank" rel="noopener">Open</a>
-          </div>`).join("");
-      } catch {
-        box.innerHTML = `<div class="muted">Could not fetch nearby devices.</div>`;
-      }
+    function confirmDeleteFile(vpath, name) {
+      openDialog(`
+        <h3>Delete item?</h3>
+        <div class="muted">Permanently delete <strong>${esc(name)}</strong> from your shared folder?</div>
+        <div class="dialog-actions">
+          <button class="btn" id="dlgCancel">Cancel</button>
+          <button class="btn danger" id="dlgConfirm">Delete</button>
+        </div>
+      `);
+      $("dlgCancel").onclick = closeDialog;
+      $("dlgConfirm").onclick = async () => {
+        closeDialog();
+        const res = await apiFetch("/api/drive/delete", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ paths: [vpath] }),
+        });
+        if (res.ok) { toast("Deleted " + name); loadFiles(state.currentPath, state.searchQuery); }
+        else toast("Could not delete item");
+      };
     }
-    $("btnRefreshDevices").onclick = loadDevices;
 
-    // ---- Shared Folders & DirectStream ----
-    async function loadFiles(vpath, query) {
-      if (!isLocalMode) return;
-      currentPath = vpath || "";
-      $("breadcrumb").textContent = currentPath ? "📁 " + currentPath : "Shared Folders";
-      $("btnUpDir").style.display = currentPath ? "inline-flex" : "none";
-      const qs = new URLSearchParams();
-      if (currentPath) qs.set("path", currentPath);
-      if (query) qs.set("q", query);
-      const box = $("filesList");
-      try {
-        const res = await fetch(apiBase + "/api/drive/files?" + qs.toString());
-        if (!res.ok) { box.innerHTML = `<div class="muted">Could not load files (HTTP ${res.status}).</div>`; return; }
-        const data = await res.json();
-        const entries = data.entries || [];
-        if (!entries.length) {
-          box.innerHTML = `<div class="muted" style="padding:12px 0;">No files here yet. Add a shared folder in DirectDrop PC or drop files on the Share tab.</div>`;
-          return;
-        }
-        box.innerHTML = entries.map((e) => {
-          const isDir = e.kind === "folder";
-          const icon = isDir ? "📁" : e.kind === "video" ? "🎬" : e.kind === "audio" ? "🎵" : e.kind === "image" ? "🖼" : "📄";
-          const streamable = ["video", "audio", "image"].includes(e.kind);
-          const dlUrl = `${apiBase}/api/drive/download?path=${encodeURIComponent(e.path)}`;
-          return `<div class="item">
-            <div class="item-main" style="cursor:${isDir || streamable ? "pointer" : "default"};" data-act="${isDir ? "open" : (streamable ? "stream" : "")}" data-path="${esc(e.path)}" data-kind="${esc(e.kind)}" data-name="${esc(e.name)}">
-              <span>${icon}</span>
-              <div class="truncate">
-                <strong>${esc(e.name)}</strong>
-                <div class="muted">${isDir ? "Folder" : fmtBytes(e.size)}</div>
+    // Transfers
+    function renderTransfers() {
+      const box = $("transfersList");
+      $("txCount").textContent = String(state.transfers.length);
+      if (state.connected && !state.isHost) {
+        box.innerHTML = `
+          <div class="empty-box">
+            <div class="empty-icon">${ic("swap_vert", "lg")}</div>
+            <strong>Host-Only Transfer Log</strong>
+            <span class="muted">Use the Share tab to upload files or the Files tab to download and stream from this host.</span>
+          </div>`;
+        return;
+      }
+      if (!state.transfers.length) {
+        box.innerHTML = `
+          <div class="empty-box">
+            <div class="empty-icon">${ic("swap_vert", "lg")}</div>
+            <strong>No transfers yet</strong>
+            <span class="muted">Send files or text from the Share tab, or receive directly from DirectDrop Android.</span>
+          </div>`;
+        return;
+      }
+
+      box.innerHTML = state.transfers.map((t) => {
+        const isOut = t.direction === "OUTGOING";
+        const pillCls = t.state === "DONE" ? "done" : (t.state === "TRANSFERRING" || t.state === "PENDING_APPROVAL") ? "active" : "fail";
+        const spd = t.speedBps > 0 ? ` · ${fmtBytes(t.speedBps)}/s` : "";
+        return `
+          <div class="tx-card">
+            <div class="tx-head">
+              <div class="device-info">
+                <div class="avatar-tile">${ic(isOut ? "arrow_up" : "arrow_down")}</div>
+                <div style="min-width:0;">
+                  <div class="row-title"><span class="truncate">${esc(t.title)}</span></div>
+                  <div class="row-sub truncate">${isOut ? "To" : "From"} ${esc(t.peerName)} · ${fmtBytes(t.totalBytes)}${spd}</div>
+                </div>
               </div>
+              <span class="tx-pill ${pillCls}">${esc(t.state.replace("_", " "))}</span>
             </div>
-            <div class="row">
-              ${streamable ? `<button class="btn tonal" data-act="stream" data-path="${esc(e.path)}" data-kind="${esc(e.kind)}" data-name="${esc(e.name)}">▶ Play</button>` : ""}
-              ${!isDir ? `<a class="btn" href="${dlUrl}" download>⇩</a>` : ""}
+            ${t.state === "TRANSFERRING" ? `
+              <div class="progress-track"><div class="progress-fill" style="width:${t.percent}%;"></div></div>
+            ` : ""}
+            <div class="muted" style="font-size:12px;">${esc(t.message)}</div>
+            ${t.receivedText ? `<div class="tx-text-box">${esc(t.receivedText)}</div>` : ""}
+            <div class="row-actions" style="justify-content:flex-end;">
+              ${(t.state === "TRANSFERRING" || t.state === "PENDING_APPROVAL") ? `<button class="btn danger sm" data-tx-act="cancel" data-id="${esc(t.id)}">Cancel</button>` : ""}
+              ${t.pinRequired ? `<button class="btn primary sm" data-tx-act="pin" data-id="${esc(t.id)}" data-peer="${esc(t.peerName)}">Enter PIN</button>` : ""}
+              ${t.receivedText ? `<button class="btn tonal sm" data-tx-act="copy-text" data-txt="${esc(t.receivedText)}">${ic("copy", "sm")}<span>Copy Text</span></button>` : ""}
+              ${(t.lastSavedPath && state.isHost) ? `<button class="btn tonal sm" data-tx-act="open" data-path="${esc(t.lastSavedPath)}">${ic("open_new", "sm")}<span>Open File</span></button>` : ""}
             </div>
           </div>`;
-        }).join("");
-        box.querySelectorAll("[data-act]").forEach((el) => {
-          el.onclick = () => {
-            const act = el.dataset.act;
-            if (act === "open") loadFiles(el.dataset.path);
-            else if (act === "stream") openLightbox(el.dataset.name, el.dataset.kind, el.dataset.path);
-          };
+      }).join("");
+
+      box.querySelectorAll("[data-tx-act]").forEach((b) => {
+        b.onclick = async () => {
+          const act = b.dataset.txAct;
+          if (act === "cancel") {
+            await apiFetch("/api/v1/transfers/cancel", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: b.dataset.id }) });
+            pollState();
+          } else if (act === "pin") {
+            openPinDialog(b.dataset.id, b.dataset.peer);
+          } else if (act === "copy-text") {
+            copyText(b.dataset.txt, "Copied received text");
+          } else if (act === "open") {
+            await apiFetch("/api/v1/host/open", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path: b.dataset.path }) });
+          }
+        };
+      });
+    }
+
+    // Incoming offer & PIN dialogs
+    function checkIncomingModals() {
+      if (!state.isHost) return;
+      if ($("dialogBackdrop").classList.contains("open")) return;
+      for (const offer of state.pendingOffers) {
+        if (!state.shownOfferIds.has(offer.id)) {
+          state.shownOfferIds.add(offer.id);
+          openIncomingOfferDialog(offer);
+          return;
+        }
+      }
+      for (const t of state.transfers) {
+        if (t.pinRequired && !state.shownPinIds.has(t.id)) {
+          state.shownPinIds.add(t.id);
+          openPinDialog(t.id, t.peerName);
+          return;
+        }
+      }
+    }
+
+    function openIncomingOfferDialog(offer) {
+      const filesHtml = (offer.files || []).map((f) => `
+        <label class="check-row">
+          <input type="checkbox" class="offer-chk" value="${f.index}" checked />
+          <div style="min-width:0; flex:1;">
+            <div class="truncate" style="font-weight:600;">${esc(f.name)}</div>
+            <div class="muted" style="font-size:11px;">${f.preview ? esc(f.preview) : fmtBytes(f.size)}</div>
+          </div>
+        </label>
+      `).join("");
+
+      openDialog(`
+        <h3>Incoming from ${esc(offer.peerName)}</h3>
+        <div class="muted">${(offer.files || []).length} item(s) · ${fmtBytes(offer.totalBytes)}</div>
+        <div class="stack" style="max-height:240px; overflow-y:auto;">${filesHtml}</div>
+        ${offer.peerDeviceId ? `
+          <label class="check-row" style="background:transparent; padding:4px 0;">
+            <input type="checkbox" id="chkTrustSender" />
+            <span>Always trust <strong>${esc(offer.peerName)}</strong></span>
+          </label>
+        ` : ""}
+        <div class="dialog-actions">
+          <button class="btn danger" id="btnOfferDecline">Decline</button>
+          <button class="btn primary" id="btnOfferAccept">Accept</button>
+        </div>
+      `);
+
+      $("btnOfferDecline").onclick = async () => {
+        closeDialog();
+        await apiFetch("/api/v1/offer/respond", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id: offer.id, accept: false }),
         });
-      } catch {
-        box.innerHTML = `<div class="muted">Connection lost.</div>`;
-      }
+        pollState();
+      };
+      $("btnOfferAccept").onclick = async () => {
+        const selected = Array.from(document.querySelectorAll(".offer-chk:checked")).map((c) => Number(c.value));
+        const trust = !!($("chkTrustSender") && $("chkTrustSender").checked);
+        closeDialog();
+        await apiFetch("/api/v1/offer/respond", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            id: offer.id,
+            accept: true,
+            acceptedIndices: selected,
+            trustDevice: trust,
+            peerDeviceId: offer.peerDeviceId || "",
+          }),
+        });
+        switchTab("transfers");
+        pollState();
+      };
     }
 
-    $("btnUpDir").onclick = () => {
-      const parts = currentPath.split("/").filter(Boolean);
-      parts.pop();
-      loadFiles(parts.join("/"));
-    };
-    $("btnSearch").onclick = () => loadFiles(currentPath, $("searchInput").value.trim());
-    $("searchInput").onkeydown = (e) => { if (e.key === "Enter") loadFiles(currentPath, $("searchInput").value.trim()); };
-    $("btnZipFolder").onclick = () => {
-      if (!isLocalMode) return toast("Connect to a local DirectDrop host first");
-      window.location.href = `${apiBase}/api/drive/zip?path=${encodeURIComponent(currentPath)}`;
-    };
-
-    // ---- Upload & Clipboard Paste ----
-    const dz = $("dropzone"), fi = $("fileInput");
-    dz.onclick = () => fi.click();
-    dz.ondragover = (e) => { e.preventDefault(); dz.classList.add("dragover"); };
-    dz.ondragleave = () => dz.classList.remove("dragover");
-    dz.ondrop = (e) => { e.preventDefault(); dz.classList.remove("dragover"); uploadFiles(e.dataTransfer.files); };
-    fi.onchange = () => uploadFiles(fi.files);
-
-    async function uploadFiles(fileList) {
-      if (!isLocalMode) return toast("Connect to a local DirectDrop host first");
-      if (!fileList || !fileList.length) return;
-      for (const f of fileList) {
-        toast("Uploading " + f.name + "…");
-        const url = `${apiBase}/api/drive/upload?path=${encodeURIComponent(currentPath)}&name=${encodeURIComponent(f.name)}`;
-        const res = await fetch(url, { method: "POST", body: f });
-        if (!res.ok) { toast("Upload failed: " + f.name); return; }
-      }
-      toast("Uploaded " + fileList.length + " file(s)");
-      loadFiles(currentPath);
+    function openPinDialog(transferId, peerName) {
+      openDialog(`
+        <h3>Receive PIN Required</h3>
+        <div class="muted">${esc(peerName)} requires a passcode to accept this transfer.</div>
+        <input class="m3-input" type="password" id="pinPromptInput" placeholder="Enter PIN…" autofocus />
+        <div class="dialog-actions">
+          <button class="btn" id="btnPinCancel">Cancel</button>
+          <button class="btn primary" id="btnPinSubmit">Send with PIN</button>
+        </div>
+      `);
+      $("btnPinCancel").onclick = closeDialog;
+      $("btnPinSubmit").onclick = async () => {
+        const pin = $("pinPromptInput").value.trim();
+        if (!pin) return;
+        closeDialog();
+        await apiFetch("/api/v1/transfers/retry-pin", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id: transferId, pin }),
+        });
+        switchTab("transfers");
+        pollState();
+      };
     }
 
-    $("btnSendPaste").onclick = async () => {
-      if (!isLocalMode) return toast("Connect to a local DirectDrop host first");
-      const text = $("pasteInput").value;
-      if (!text.trim()) return;
-      const res = await fetch(apiBase + "/api/drive/paste", {
+    // Peer send
+    function triggerPeerFileSend(baseUrl, peerName) {
+      state.pendingSendPeer = { baseUrl, peerName };
+      $("peerSendFileInput").value = "";
+      $("peerSendFileInput").click();
+    }
+
+    $("peerSendFileInput").onchange = async () => {
+      const files = Array.from($("peerSendFileInput").files || []);
+      const peer = state.pendingSendPeer;
+      $("peerSendFileInput").value = "";
+      if (!files.length || !peer) return;
+      toast(`Preparing ${files.length} file(s) for ${peer.peerName}…`);
+      const stagedPaths = [];
+      for (const f of files) {
+        const res = await apiFetch(`/api/v1/send-stage?name=${encodeURIComponent(f.name)}`, {
+          method: "POST",
+          body: f,
+        });
+        if (!res.ok) { toast("Failed to stage " + f.name); return; }
+        const data = await res.json();
+        if (data.path) stagedPaths.push(data.path);
+      }
+      if (!stagedPaths.length) return;
+      const sendRes = await apiFetch("/api/v1/send-local", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ path: currentPath, text }),
+        body: JSON.stringify({
+          peerBaseUrl: peer.baseUrl,
+          peerName: peer.peerName,
+          paths: stagedPaths,
+          cleanupPaths: stagedPaths,
+        }),
       });
-      if (res.ok) { $("pasteInput").value = ""; toast("Saved clipboard text"); loadFiles(currentPath); }
-      else toast("Failed to save text");
+      if (sendRes.ok) {
+        switchTab("transfers");
+        pollState();
+      } else {
+        toast("Could not start transfer");
+      }
     };
 
-    // ---- DirectStream Lightbox ----
+    function openSendTextDialog(presetUrl = "", presetName = "") {
+      openDialog(`
+        <h3>Send Text or Link</h3>
+        ${!presetUrl ? `<input class="m3-input" type="text" id="dlgTextPeer" placeholder="Peer IP (e.g. 192.168.1.25:8765)" />` : `<div class="muted">Recipient: <strong>${esc(presetName)}</strong></div>`}
+        <textarea class="m3-textarea" id="dlgTextBody" placeholder="Paste link or message…"></textarea>
+        <div class="dialog-actions">
+          <button class="btn" id="dlgCancel">Cancel</button>
+          <button class="btn primary" id="dlgSend">${ic("send", "sm")}<span>Send</span></button>
+        </div>
+      `);
+      $("dlgCancel").onclick = closeDialog;
+      $("dlgSend").onclick = async () => {
+        const base = presetUrl || parsePeerBaseUrl($("dlgTextPeer") ? $("dlgTextPeer").value : "");
+        const text = $("dlgTextBody").value.trim();
+        if (!base || !text) return toast("Enter recipient and message");
+        closeDialog();
+        const res = await apiFetch("/api/v1/send-text", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ peerBaseUrl: base, peerName: presetName || base, text }),
+        });
+        if (res.ok) { switchTab("transfers"); pollState(); }
+        else toast("Failed to send text");
+      };
+    }
+
+    function openManualSendDialog() {
+      openDialog(`
+        <h3>Send to Manual IP</h3>
+        <div class="muted">Enter the target device's DirectDrop LAN address.</div>
+        <input class="m3-input" type="text" id="dlgManualIp" placeholder="192.168.1.25:8765" />
+        <div class="dialog-actions">
+          <button class="btn" id="dlgCancel">Cancel</button>
+          <button class="btn tonal" id="dlgManualText">Send Text</button>
+          <button class="btn primary" id="dlgManualFiles">Pick Files</button>
+        </div>
+      `);
+      $("dlgCancel").onclick = closeDialog;
+      $("dlgManualFiles").onclick = () => {
+        const u = parsePeerBaseUrl($("dlgManualIp").value);
+        if (!u) return;
+        closeDialog();
+        triggerPeerFileSend(u, u);
+      };
+      $("dlgManualText").onclick = () => {
+        const u = parsePeerBaseUrl($("dlgManualIp").value);
+        if (!u) return;
+        closeDialog();
+        openSendTextDialog(u, u);
+      };
+    }
+
+    // Remote peer browser
+    function openRemoteBrowserDialog(baseUrl, peerName) {
+      let remPath = "";
+      let remPw = "";
+
+      async function renderRemote() {
+        const myToken = openDialog(`
+          <div class="section-head">
+            <h3>${esc(peerName)} — Shared Folders</h3>
+            <div class="row-actions">
+              ${remPath ? `<button class="btn sm" id="remUp">${ic("arrow_up", "sm")}<span>Up</span></button>` : ""}
+              <button class="icon-btn" id="remClose">${ic("close")}</button>
+            </div>
+          </div>
+          <div class="muted truncate" style="font-weight:600;">${remPath ? esc(remPath) : "Root"}</div>
+          <div class="stack" id="remList" style="max-height:52dvh; overflow-y:auto;">
+            <div class="empty-box"><span class="muted">Loading shared folders…</span></div>
+          </div>
+        `, true);
+        $("remClose").onclick = closeDialog;
+        if ($("remUp")) {
+          $("remUp").onclick = () => {
+            const pts = remPath.split("/").filter(Boolean);
+            pts.pop();
+            remPath = pts.join("/");
+            renderRemote();
+          };
+        }
+
+        const qs = new URLSearchParams({ baseUrl, path: remPath });
+        if (remPw) qs.set("password", remPw);
+        const res = await apiFetch("/api/v1/remote/files?" + qs.toString());
+        const data = await res.json();
+        if (state.dialogToken !== myToken) return;
+        const listEl = $("remList");
+        if (!listEl) return;
+        if (data.error) {
+          listEl.innerHTML = `
+            <div class="empty-box">
+              <strong>${esc(data.error)}</strong>
+              ${/password/i.test(data.error) ? `
+                <div style="display:flex; gap:8px; margin-top:8px;">
+                  <input class="m3-input" type="password" id="remPwIn" placeholder="Shared folder password" />
+                  <button class="btn primary sm" id="remPwGo">Unlock</button>
+                </div>` : ""}
+            </div>`;
+          if ($("remPwGo")) {
+            $("remPwGo").onclick = () => { remPw = $("remPwIn").value; renderRemote(); };
+          }
+          return;
+        }
+        const entries = data.entries || [];
+        if (!entries.length) {
+          listEl.innerHTML = `<div class="empty-box"><span class="muted">Folder is empty.</span></div>`;
+          return;
+        }
+        listEl.innerHTML = entries.map((e, i) => `
+          <div class="device-row">
+            <div class="device-info">
+              <div class="avatar-tile ${esc(e.kind)}">${ic(e.kind === "folder" ? "folder" : "file")}</div>
+              <div style="min-width:0;">
+                <div class="row-title"><span class="truncate">${esc(e.name)}</span></div>
+                <div class="row-sub">${e.kind === "folder" ? "Folder" : fmtBytes(e.size)}</div>
+              </div>
+            </div>
+            <div class="row-actions">
+              ${e.kind === "folder"
+                ? `<button class="btn tonal sm" data-rem-open="${esc(e.path)}">Open</button>`
+                : `<button class="btn primary sm" data-rem-dl="${i}">${ic("download", "sm")}<span>Download</span></button>`}
+            </div>
+          </div>`).join("");
+
+        listEl.querySelectorAll("[data-rem-open]").forEach((b) => {
+          b.onclick = () => { remPath = b.dataset.remOpen; renderRemote(); };
+        });
+        listEl.querySelectorAll("[data-rem-dl]").forEach((b) => {
+          b.onclick = async () => {
+            const entry = entries[Number(b.dataset.remDl)];
+            await apiFetch("/api/v1/remote/download", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ baseUrl, peerName, entry, password: remPw }),
+            });
+            closeDialog();
+            switchTab("transfers");
+            pollState();
+          };
+        });
+      }
+      renderRemote();
+    }
+
+    // QR pairing
+    async function openQrDialog() {
+      const url = (state.info && state.info.lanUrl) || location.href;
+      let svg = "";
+      if (state.connected) {
+        try {
+          const res = await apiFetch("/api/v1/qr?text=" + encodeURIComponent(url));
+          if (res.ok) svg = await res.text();
+        } catch {}
+      }
+      openDialog(`
+        <h3>Pair via QR Code</h3>
+        <div class="muted">Scan with your Android camera or DirectDrop App on the same Wi-Fi.</div>
+        <div class="qr-frame">${svg || `<span class="muted">Connect to local server to generate QR</span>`}</div>
+        <div class="hero-url-row" style="justify-content:space-between; width:100%;">
+          <span class="hero-url-text">${esc(url)}</span>
+          <button class="btn tonal sm" id="qrCopyBtn">${ic("copy", "sm")}<span>Copy</span></button>
+        </div>
+        <div class="dialog-actions">
+          <button class="btn primary" id="qrDone">Done</button>
+        </div>
+      `);
+      $("qrCopyBtn").onclick = () => copyText(url, "Copied LAN URL");
+      $("qrDone").onclick = closeDialog;
+    }
+
+    // Settings
+    function renderSettings() {
+      const s = state.settings;
+      if (!s) return;
+      if (document.activeElement !== $("setAliasInput")) $("setAliasInput").value = s.deviceAlias || "";
+      $("swAnimations").checked = !!s.animationsEnabled;
+      $("swHistory").checked = !!s.saveHistory;
+      $("swReadOnly").checked = !!s.readOnly;
+      $("swIpApprove").checked = !!s.ipApprove;
+      $("saveDirDesc").textContent = s.saveDir || "~/Downloads/DirectDrop";
+
+      $("qsSegmented").querySelectorAll(".seg-btn").forEach((b) => {
+        b.classList.toggle("active", b.dataset.qs === s.quickSaveMode);
+      });
+      $("pinStatusDesc").textContent = s.hasReceivePin
+        ? "PIN enabled"
+        : "Require a PIN before accepting transfers (inspired by LocalSend)";
+      $("btnClearPin").style.display = s.hasReceivePin ? "inline-flex" : "none";
+
+      $("pwStatusDesc").textContent = s.hasDrivePassword
+        ? "Password active — LAN browsers & curl must authenticate"
+        : "Require password for LAN browsers & curl";
+      $("btnClearDrivePw").style.display = s.hasDrivePassword ? "inline-flex" : "none";
+
+      const clBox = $("clientsSection");
+      if (state.clients.length) {
+        clBox.style.display = "block";
+        $("clientsList").innerHTML = state.clients.map((c) => `
+          <div class="device-row" style="padding:10px 12px;">
+            <div>
+              <div class="row-title">${esc(c.name)}</div>
+              <div class="row-sub">${esc(c.ip)} · ${esc(c.status)}</div>
+            </div>
+            <div class="row-actions">
+              ${c.status !== "allowed" ? `<button class="btn primary sm" data-cl-ip="${esc(c.ip)}" data-cl-act="allow">Allow</button>` : ""}
+              ${c.status !== "blocked" ? `<button class="btn danger sm" data-cl-ip="${esc(c.ip)}" data-cl-act="block">Block</button>` : ""}
+            </div>
+          </div>`).join("");
+        $("clientsList").querySelectorAll("[data-cl-ip]").forEach((b) => {
+          b.onclick = async () => {
+            await apiFetch("/api/v1/clients/action", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ ip: b.dataset.clIp, action: b.dataset.clAct }),
+            });
+            pollState();
+          };
+        });
+      } else {
+        clBox.style.display = "none";
+      }
+    }
+
+    async function updateSettings(patch) {
+      if (!state.isHost) return;
+      const res = await apiFetch("/api/v1/settings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(patch),
+      });
+      if (res.ok) {
+        const d = await res.json();
+        state.settings = d.settings;
+        state.animationsEnabled = !!d.settings.animationsEnabled;
+        await pollState();
+      }
+    }
+
+    $("btnSaveAlias").onclick = async () => {
+      const v = $("setAliasInput").value.trim();
+      if (!v) return;
+      await updateSettings({ deviceAlias: v });
+      toast("Device name updated");
+    };
+    $("btnHeroRename").onclick = () => {
+      openDialog(`
+        <h3>Rename Device</h3>
+        <input class="m3-input" type="text" id="dlgAliasIn" value="${esc((state.info && state.info.deviceName) || "")}" />
+        <div class="dialog-actions">
+          <button class="btn" id="dlgCancel">Cancel</button>
+          <button class="btn primary" id="dlgSave">Save</button>
+        </div>
+      `);
+      $("dlgCancel").onclick = closeDialog;
+      $("dlgSave").onclick = async () => {
+        const v = $("dlgAliasIn").value.trim();
+        if (!v) return;
+        closeDialog();
+        await updateSettings({ deviceAlias: v });
+        toast("Renamed to " + v);
+      };
+    };
+
+    $("swAnimations").onchange = () => {
+      state.animationsEnabled = $("swAnimations").checked;
+      updateSettings({ animationsEnabled: $("swAnimations").checked });
+    };
+    $("swHistory").onchange = () => updateSettings({ saveHistory: $("swHistory").checked });
+    $("swReadOnly").onchange = () => updateSettings({ readOnly: $("swReadOnly").checked });
+    $("swIpApprove").onchange = () => updateSettings({ ipApprove: $("swIpApprove").checked });
+    $("qsSegmented").querySelectorAll(".seg-btn").forEach((b) => {
+      b.onclick = () => updateSettings({ quickSaveMode: b.dataset.qs });
+    });
+
+    $("btnSetPin").onclick = () => {
+      openDialog(`
+        <h3>Set Receive PIN</h3>
+        <div class="muted">Senders must enter this PIN before transferring files (inspired by LocalSend).</div>
+        <input class="m3-input" type="password" id="dlgPinIn" placeholder="Enter PIN (e.g. 2468)" />
+        <div class="dialog-actions">
+          <button class="btn" id="dlgCancel">Cancel</button>
+          <button class="btn primary" id="dlgSave">Save PIN</button>
+        </div>
+      `);
+      $("dlgCancel").onclick = closeDialog;
+      $("dlgSave").onclick = async () => {
+        const p = $("dlgPinIn").value.trim();
+        if (!p) return;
+        closeDialog();
+        await updateSettings({ receivePin: p });
+        toast("Receive PIN enabled");
+      };
+    };
+    $("btnClearPin").onclick = async () => { await updateSettings({ clearReceivePin: true }); toast("Receive PIN cleared"); };
+
+    $("btnSetDrivePw").onclick = () => {
+      openDialog(`
+        <h3>Set Shared Folder Password</h3>
+        <input class="m3-input" type="password" id="dlgPwIn" placeholder="Enter password" />
+        <div class="dialog-actions">
+          <button class="btn" id="dlgCancel">Cancel</button>
+          <button class="btn primary" id="dlgSave">Save Password</button>
+        </div>
+      `);
+      $("dlgCancel").onclick = closeDialog;
+      $("dlgSave").onclick = async () => {
+        const p = $("dlgPwIn").value;
+        if (!p) return;
+        closeDialog();
+        await updateSettings({ drivePassword: p });
+        toast("Shared folder password enabled");
+      };
+    };
+    $("btnClearDrivePw").onclick = async () => { await updateSettings({ clearDrivePassword: true }); toast("Password cleared"); };
+
+    $("btnPickSaveDir").onclick = async () => {
+      const res = await apiFetch("/api/v1/host/pick-folder", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title: "Select Downloads Save Folder" }),
+      });
+      const data = await res.json();
+      if (data.ok && data.path) {
+        await updateSettings({ saveDir: data.path });
+        toast("Downloads folder updated");
+      }
+    };
+
+    $("btnAddFolder").onclick = async () => {
+      const res = await apiFetch("/api/drive/roots/add", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pick: true }),
+      });
+      if (res.ok) {
+        toast("Shared folder added");
+        await pollState();
+        loadFiles("", "");
+      } else {
+        openDialog(`
+          <h3>Add Shared Folder by Path</h3>
+          <input class="m3-input" type="text" id="dlgFolderPath" placeholder="/home/user/Videos or C:\\Users\\You\\Downloads" />
+          <div class="dialog-actions">
+            <button class="btn" id="dlgCancel">Cancel</button>
+            <button class="btn primary" id="dlgAdd">Add Folder</button>
+          </div>
+        `);
+        $("dlgCancel").onclick = closeDialog;
+        $("dlgAdd").onclick = async () => {
+          const p = $("dlgFolderPath").value.trim();
+          if (!p) return;
+          const r2 = await apiFetch("/api/drive/roots/add", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ path: p }),
+          });
+          closeDialog();
+          if (r2.ok) { toast("Shared folder added"); await pollState(); loadFiles("", ""); }
+          else toast("Folder path not found");
+        };
+      }
+    };
+
+    // Quick upload & paste
+    const dz = $("dropzone"), qi = $("quickUploadInput");
+    dz.onclick = () => qi.click();
+    dz.ondragover = (e) => { e.preventDefault(); dz.classList.add("dragover"); };
+    dz.ondragleave = () => dz.classList.remove("dragover");
+    dz.ondrop = (e) => { e.preventDefault(); dz.classList.remove("dragover"); uploadQuickFiles(e.dataTransfer.files); };
+    qi.onchange = () => uploadQuickFiles(qi.files);
+
+    async function uploadQuickFiles(fileList) {
+      try {
+        if (!state.connected) return toast("Connect to a DirectDrop server first");
+        const arr = Array.from(fileList || []);
+        if (!arr.length) return;
+        for (const f of arr) {
+          toast("Uploading " + f.name + "…");
+          const res = await apiFetch(`/api/drive/upload?path=${encodeURIComponent(state.currentPath)}&name=${encodeURIComponent(f.name)}`, {
+            method: "POST",
+            body: f,
+          });
+          if (!res.ok) {
+            const err = await res.json().catch(() => ({}));
+            toast(err.message || ("Upload failed: " + f.name));
+            return;
+          }
+        }
+        toast(`Uploaded ${arr.length} file(s)`);
+        loadFiles(state.currentPath, state.searchQuery);
+      } finally {
+        qi.value = "";
+      }
+    }
+
+    $("btnSavePaste").onclick = async () => {
+      if (!state.connected) return toast("Connect to a DirectDrop server first");
+      const text = $("pasteInput").value;
+      if (!text.trim()) return;
+      const res = await apiFetch("/api/drive/paste", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: state.currentPath, text }),
+      });
+      if (res.ok) { $("pasteInput").value = ""; toast("Saved clipboard text"); loadFiles(state.currentPath, state.searchQuery); }
+      else toast("Could not save text (add a shared folder first)");
+    };
+
+    // Media lightbox
     function openLightbox(name, kind, vpath) {
-      const url = `${apiBase}/api/drive/stream?path=${encodeURIComponent(vpath)}`;
+      const url = `${state.apiBase}/api/drive/stream?path=${encodeURIComponent(vpath)}`;
       $("lbTitle").textContent = name;
       const body = $("lbBody");
       if (kind === "video") body.innerHTML = `<video src="${url}" controls autoplay playsinline></video>`;
@@ -632,11 +2738,36 @@
     }
     $("lbCloseBtn").onclick = closeLightbox;
 
-    function esc(s) {
-      return String(s || "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    async function copyText(txt, okMsg = "Copied") {
+      try { await navigator.clipboard.writeText(txt); toast(okMsg); }
+      catch { toast("Copy failed"); }
+    }
+    async function toggleTrustDevice(deviceId, trusted) {
+      await apiFetch("/api/v1/trust", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ deviceId, trusted }),
+      });
+      pollState();
     }
 
-    initConnection();
+    $("btnTopQr").onclick = openQrDialog;
+    $("btnHeroQr").onclick = openQrDialog;
+    $("btnCopyUrl").onclick = () => copyText((state.info && state.info.lanUrl) || location.href, "Copied LAN address");
+    $("btnHeroScan").onclick = async () => {
+      await apiFetch("/api/v1/scan", { method: "POST" });
+      toast("Scanning local Wi-Fi subnet…");
+      pollState();
+    };
+    $("btnRefreshDevices").onclick = () => pollState();
+    $("btnHeroManual").onclick = openManualSendDialog;
+    $("btnHeroSendText").onclick = () => openSendTextDialog();
+    $("btnClearTx").onclick = async () => { await apiFetch("/api/v1/transfers/clear", { method: "POST" }); pollState(); };
+    const openDl = () => apiFetch("/api/v1/host/open", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({}) });
+    $("btnOpenDownloads").onclick = openDl;
+    $("btnTxOpenDownloads").onclick = openDl;
+
+    autoDetectDesktop();
   })();
   </script>
 </body>

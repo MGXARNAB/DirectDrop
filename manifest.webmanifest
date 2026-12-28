@@ -10,7 +10,7 @@
   "orientation": "any",
   "icons": [
     {
-      "src": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 128 128'%3E%3Crect width='128' height='128' rx='32' fill='%23005F94'/%3E%3Cpath d='M72 20L34 70h26l-6 38 40-52H68l4-36z' fill='%23ffffff'/%3E%3C/svg%3E",
+      "src": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 128 128'%3E%3Crect width='128' height='128' rx='32' fill='%23005F94'/%3E%3Cpath d='M64 24L32 56h20v28h24V56h20L64 24zm-28 70v10h56V94H36z' fill='%23ffffff'/%3E%3C/svg%3E",
       "sizes": "128x128",
       "type": "image/svg+xml",
       "purpose": "any maskable"

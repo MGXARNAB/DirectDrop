@@ -1,4 +1,4 @@
-"""Cross-platform LAN discovery: UDP broadcast (41876) + Multicast (224.0.0.167:53317) + /24 HTTP scan."""
+"""Cross-platform LAN discovery: UDP broadcast (41876) + Multicast (224.0.0.167:53317) + /24 HTTP scan + auto IP watch."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from typing import Callable, Dict, List, Optional
 
 from . import MULTICAST_PORT, PROTOCOL_ID, UDP_MAGIC, UDP_PORT
 from .config import ConfigStore, current_os_label
-from .security import constant_time_equals, get_all_local_ipv4s, is_non_lan_ip, normalize_ip
+from .security import constant_time_equals, detect_lan_ip, get_all_local_ipv4s, is_non_lan_ip, normalize_ip
 
 
 @dataclass
@@ -49,6 +49,10 @@ class DiscoveryDaemon:
         self._threads: List[threading.Thread] = []
         self._lan_ip = ""
         self._port = config.port
+
+    @property
+    def lan_ip(self) -> str:
+        return self._lan_ip
 
     def is_scanning(self) -> bool:
         return self._scanning.is_set()
@@ -88,7 +92,7 @@ class DiscoveryDaemon:
 
     def start(self, lan_ip: str, port: int) -> None:
         self.stop()
-        self._lan_ip = lan_ip
+        self._lan_ip = lan_ip or detect_lan_ip(self.config.ip_filter)
         self._port = port
         self._running.set()
 
@@ -119,26 +123,34 @@ class DiscoveryDaemon:
         return json.dumps(payload, separators=(",", ":")).encode("utf-8")
 
     def _broadcast_loop(self) -> None:
-        mcast_group = self.config.multicast_group
-        subnet_bcast = ""
-        parts = self._lan_ip.split(".")
-        if len(parts) == 4 and parts[0] != "127":
-            subnet_bcast = f"{parts[0]}.{parts[1]}.{parts[2]}.255"
-
         bcast_sock = None
         mcast_sock = None
+        last_ip_check = 0.0
         try:
             bcast_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
             bcast_sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
             mcast_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
             mcast_sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, struct.pack("b", 2))
-            if self._lan_ip:
-                try:
-                    mcast_sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(self._lan_ip))
-                except OSError:
-                    pass
 
             while self._running.is_set():
+                now = time.monotonic()
+                if now - last_ip_check >= 5.0:
+                    last_ip_check = now
+                    fresh_ip = detect_lan_ip(self.config.ip_filter)
+                    if fresh_ip != self._lan_ip:
+                        self._lan_ip = fresh_ip
+                        if fresh_ip:
+                            try:
+                                mcast_sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(fresh_ip))
+                            except OSError:
+                                pass
+
+                mcast_group = self.config.multicast_group
+                subnet_bcast = ""
+                parts = self._lan_ip.split(".")
+                if len(parts) == 4 and parts[0] != "127":
+                    subnet_bcast = f"{parts[0]}.{parts[1]}.{parts[2]}.255"
+
                 beacon = self._build_beacon()
                 try:
                     bcast_sock.sendto(beacon, ("255.255.255.255", UDP_PORT))
@@ -206,10 +218,8 @@ class DiscoveryDaemon:
                 except OSError:
                     pass
             sock.settimeout(1.0)
-            # Bind to "" (0.0.0.0) so Windows doesn't raise WinError 10049 on multicast bind!
             sock.bind(("", MULTICAST_PORT))
 
-            # Join multicast group on active LAN interface (with INADDR_ANY fallback)
             joined = False
             if self._lan_ip:
                 try:
@@ -266,23 +276,25 @@ class DiscoveryDaemon:
         encrypted = bool(obj.get("encrypted", False))
         self.update_device(src_ip, port, name, os_name, encrypted, remote_dev_id)
 
-    def scan_subnet_async(self, lan_ip: str, target_port: int, on_done: Optional[Callable[[], None]] = None) -> None:
-        if not lan_ip or self._scanning.is_set():
+    def scan_subnet_async(self, lan_ip: str = "", target_port: Optional[int] = None, on_done: Optional[Callable[[], None]] = None) -> bool:
+        use_ip = lan_ip or self._lan_ip or detect_lan_ip(self.config.ip_filter)
+        use_port = target_port or self._port
+        if not use_ip or self._scanning.is_set():
             if on_done:
                 on_done()
-            return
-        parts = lan_ip.split(".")
+            return False
+        parts = use_ip.split(".")
         if len(parts) != 4 or parts[0] == "127":
             if on_done:
                 on_done()
-            return
+            return False
         self._scanning.set()
         prefix = f"{parts[0]}.{parts[1]}.{parts[2]}."
         local_ips = get_all_local_ipv4s()
         timeout_sec = max(0.2, self.config.discovery_timeout_ms / 1000.0)
 
         def _probe(candidate: str) -> None:
-            url = f"http://{candidate}:{target_port}/api/v1/info"
+            url = f"http://{candidate}:{use_port}/api/v1/info"
             try:
                 req = urllib.request.Request(url, headers={"User-Agent": "DirectDrop-PC/2.1.1"})
                 with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
@@ -296,7 +308,7 @@ class DiscoveryDaemon:
                     return
                 name = str(data.get("deviceName") or "DirectDrop")
                 os_name = str(data.get("os") or ("Android" if data.get("platform") == "android" else "Desktop"))
-                self.update_device(candidate, int(data.get("port") or target_port), name, os_name, True, remote_id)
+                self.update_device(candidate, int(data.get("port") or use_port), name, os_name, True, remote_id)
             except Exception:
                 pass
 
@@ -314,3 +326,4 @@ class DiscoveryDaemon:
                         pass
 
         threading.Thread(target=_runner, name="dd-subnet-scan", daemon=True).start()
+        return True

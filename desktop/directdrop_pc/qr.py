@@ -210,3 +210,20 @@ def make_qr_matrix(text: str) -> List[List[bool]]:
     _set_func(size - 8, 8, True)
 
     return [[bool(cell) for cell in row] for row in grid]
+
+
+def make_qr_svg(text: str, fg: str = "#001D33", bg: str = "#FFFFFF", quiet: int = 3) -> str:
+    mat = make_qr_matrix(text)
+    n = len(mat)
+    vb = n + quiet * 2
+    rects = []
+    for r in range(n):
+        for c in range(n):
+            if mat[r][c]:
+                rects.append(f'<rect x="{c + quiet}" y="{r + quiet}" width="1" height="1" rx="0.18"/>')
+    body = "".join(rects)
+    return (
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {vb} {vb}" shape-rendering="crispEdges">'
+        f'<rect width="{vb}" height="{vb}" fill="{bg}" rx="2"/>'
+        f'<g fill="{fg}">{body}</g></svg>'
+    )

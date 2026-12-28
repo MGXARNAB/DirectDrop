@@ -1,4 +1,4 @@
-"""Native Material 3 Expressive Desktop UI for DirectDrop PC (Tkinter, zero external GUI deps)."""
+"""Optional Tkinter control window for DirectDrop PC."""
 
 from __future__ import annotations
 
@@ -119,7 +119,7 @@ def launch_browser_app_mode(url: str) -> bool:
     return False
 
 
-# ---- M3 Expressive 7-Shape Morphing Status Canvas (matches Android StatusPillView.java) ----
+# Morphing status indicator canvas
 class MorphStatusCanvas(tk.Canvas):
     SAMPLES = 72
     SHAPE_COUNT = 7
@@ -701,7 +701,7 @@ class DirectDropDesktopApp:
         win.transient(self.root)
 
         tk.Label(win, text=f"Incoming from {offer.peer_name}", font=("Segoe UI", 13, "bold"), bg=self._c("surface"), fg=self._c("on_surface")).pack(anchor="w", padx=18, pady=(16, 4))
-        tk.Label(win, text=f"{len(offer.files)} item(s) · {format_bytes(offer.total_bytes)} · Encrypted ({PROTOCOL_ID})", font=("Segoe UI", 9), bg=self._c("surface"), fg=self._c("on_variant")).pack(anchor="w", padx=18, pady=(0, 10))
+        tk.Label(win, text=f"{len(offer.files)} item(s) · {format_bytes(offer.total_bytes)} · Local LAN Transfer", font=("Segoe UI", 9), bg=self._c("surface"), fg=self._c("on_variant")).pack(anchor="w", padx=18, pady=(0, 10))
 
         box = tk.Frame(win, bg=self._c("surface_low"), padx=10, pady=8)
         box.pack(fill="both", expand=True, padx=18)
@@ -820,7 +820,7 @@ class DirectDropDesktopApp:
         for txt, var in (
             ("Read-Only Shared Folders", ro_var),
             ("Require IP Approval for LAN Browser Clients", ip_var),
-            ("Enable M3 Expressive Morphing Animation", an_var),
+            ("Status Animation", an_var),
             ("Save Transfer History", hi_var),
         ):
             tk.Checkbutton(win, text=txt, variable=var, bg=self._c("surface"), fg=self._c("on_surface"), selectcolor=self._c("surface_med")).pack(anchor="w", padx=16, pady=4)
@@ -863,16 +863,14 @@ class DirectDropDesktopApp:
 
     def _open_developer(self) -> None:
         messagebox.showinfo(
-            "Developer — DirectDrop",
-            f"DirectDrop PC v{APP_VERSION}\n"
-            f"Developer: mgxarnab (@aosp_arnab)\n"
-            f"Protocol: {PROTOCOL_ID} (ECDH P-256 + AES-256-GCM)\n"
-            f"Fullscreen Mode: Press F11 or tap Fullscreen\n\n"
-            "Open-Source Credits:\n"
-            "• SpotCast & matan-h/Transfer\n"
-            "• LocalSend (LAN discovery inspiration)\n"
-            "• Material 3 Expressive\n\n"
-            "Licensed under GPL-3.0",
+            "About DirectDrop",
+            f"DirectDrop v{APP_VERSION}\n"
+            "Developer: mgxarnab (@MGXARNAB / @aosp_arnab)\n"
+            "License: GPL-3.0\n\n"
+            "Credits:\n"
+            "• SpotCast (Cyberkillert/SpotCast) — Shared folders, streaming & ZIP\n"
+            "• Transfer (matan-h/Transfer) — Upstream LAN file server, IP approval & curl CLI\n"
+            "• LocalSend (localsend/localsend) — Discovery, selective accept & Receive PIN/passcode",
             parent=self.root,
         )
 
