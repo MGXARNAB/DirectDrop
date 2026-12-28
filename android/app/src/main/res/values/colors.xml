@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="m3_surface">#F6F8FC</color>
+    <color name="m3_surface_container_low">#EFF3F9</color>
+    <color name="m3_surface_container">#E8EEF6</color>
+    <color name="m3_surface_container_high">#E1E8F2</color>
+    <color name="m3_surface_container_highest">#D8E1EE</color>
+
+    <color name="m3_on_surface">#181C22</color>
+    <color name="m3_on_surface_variant">#434A54</color>
+    <color name="m3_outline">#737B86</color>
+    <color name="m3_outline_variant">#C4CBD6</color>
+
+    <color name="m3_primary">#005F94</color>
+    <color name="m3_on_primary">#FFFFFF</color>
+    <color name="m3_primary_container">#CDE5FF</color>
+    <color name="m3_on_primary_container">#001D33</color>
+
+    <color name="m3_secondary_container">#D5E4F7</color>
+    <color name="m3_on_secondary_container">#101E2E</color>
+
+    <color name="m3_tertiary_container">#CBEAD7</color>
+    <color name="m3_on_tertiary_container">#082114</color>
+
+    <color name="m3_error">#BA1A1A</color>
+    <color name="m3_error_container">#FFDAD6</color>
+    <color name="m3_on_error_container">#410002</color>
+
+    <color name="m3_ripple">#1F005F94</color>
+    <color name="m3_ripple_on_primary">#33FFFFFF</color>
+
+    <color name="dd_status_running">#157A42</color>
+    <color name="dd_status_stopped">#737B86</color>
+    <color name="dd_status_warn">#B25D00</color>
+    <color name="m3_disabled_bg">#1F181C22</color>
+    <color name="m3_disabled_fg">#61181C22</color>
+    <color name="m3_hero_pill_bg">#D9FFFFFF</color>
+    <color name="m3_hero_pill_stroke">#33001D33</color>
+</resources>

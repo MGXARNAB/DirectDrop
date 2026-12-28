@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:gravity="center_vertical"
+    android:orientation="horizontal"
+    android:paddingTop="8dp"
+    android:paddingBottom="8dp">
+    <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:orientation="vertical">
+        <TextView android:id="@+id/tvClientName" android:layout_width="match_parent" android:layout_height="wrap_content" android:ellipsize="end" android:fontFamily="sans-serif-medium" android:maxLines="1" android:textColor="@color/m3_on_surface" android:textSize="15sp" />
+        <TextView android:id="@+id/tvClientIp" android:layout_width="match_parent" android:layout_height="wrap_content" android:fontFamily="monospace" android:textColor="@color/m3_on_surface_variant" android:textSize="12sp" />
+    </LinearLayout>
+    <Button android:id="@+id/btnClientPrimary" android:layout_width="wrap_content" android:layout_height="36dp" android:layout_marginStart="8dp" android:background="@drawable/bg_m3_btn_tonal" android:minWidth="64dp" android:paddingStart="14dp" android:paddingEnd="14dp" android:stateListAnimator="@null" android:text="@string/action_allow" android:textAllCaps="false" android:textColor="@color/m3_on_secondary_container" android:textSize="13sp" android:textStyle="bold" />
+    <Button android:id="@+id/btnClientBlock" android:layout_width="wrap_content" android:layout_height="36dp" android:layout_marginStart="8dp" android:background="@drawable/bg_m3_btn_error" android:minWidth="64dp" android:paddingStart="14dp" android:paddingEnd="14dp" android:stateListAnimator="@null" android:text="@string/action_block" android:textAllCaps="false" android:textColor="@color/m3_on_error_container" android:textSize="13sp" android:textStyle="bold" />
+</LinearLayout>

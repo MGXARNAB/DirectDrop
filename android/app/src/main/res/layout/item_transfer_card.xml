@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:layout_marginBottom="8dp"
+    android:background="@drawable/bg_m3_card"
+    android:orientation="vertical"
+    android:padding="16dp">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal">
+
+        <FrameLayout android:id="@+id/transferIconBadge" android:layout_width="40dp" android:layout_height="40dp" android:background="@drawable/bg_m3_badge_secondary">
+            <ImageView android:id="@+id/ivTransferDir" android:layout_width="20dp" android:layout_height="20dp" android:layout_gravity="center" android:contentDescription="@null" android:src="@drawable/ic_upload" />
+        </FrameLayout>
+
+        <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="12dp" android:layout_marginEnd="8dp" android:layout_weight="1" android:orientation="vertical">
+            <TextView android:id="@+id/tvTransferName" android:layout_width="match_parent" android:layout_height="wrap_content" android:ellipsize="end" android:fontFamily="sans-serif-medium" android:maxLines="1" android:textColor="@color/m3_on_surface" android:textSize="15sp" />
+            <TextView android:id="@+id/tvTransferStatus" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="2dp" android:textColor="@color/m3_on_surface_variant" android:textSize="12sp" />
+        </LinearLayout>
+
+        <Button android:id="@+id/btnTransferCopy" android:layout_width="wrap_content" android:layout_height="36dp" android:layout_marginEnd="6dp" android:background="@drawable/bg_m3_btn_tonal" android:minWidth="0dp" android:paddingStart="14dp" android:paddingEnd="14dp" android:stateListAnimator="@null" android:text="@string/btn_copy" android:textAllCaps="false" android:textColor="@color/m3_on_secondary_container" android:textSize="12sp" android:textStyle="bold" android:visibility="gone" />
+        <Button android:id="@+id/btnTransferOpen" android:layout_width="wrap_content" android:layout_height="36dp" android:background="@drawable/bg_m3_btn_tonal" android:minWidth="0dp" android:paddingStart="14dp" android:paddingEnd="14dp" android:stateListAnimator="@null" android:text="@string/btn_open" android:textAllCaps="false" android:textColor="@color/m3_on_secondary_container" android:textSize="12sp" android:textStyle="bold" android:visibility="gone" />
+        <Button android:id="@+id/btnTransferRetry" android:layout_width="wrap_content" android:layout_height="36dp" android:background="@drawable/bg_m3_btn_tonal" android:minWidth="0dp" android:paddingStart="14dp" android:paddingEnd="14dp" android:stateListAnimator="@null" android:text="@string/btn_retry" android:textAllCaps="false" android:textColor="@color/m3_on_secondary_container" android:textSize="12sp" android:textStyle="bold" android:visibility="gone" />
+        <Button android:id="@+id/btnTransferCancel" android:layout_width="wrap_content" android:layout_height="36dp" android:background="@drawable/bg_m3_btn_outlined" android:minWidth="0dp" android:paddingStart="14dp" android:paddingEnd="14dp" android:stateListAnimator="@null" android:text="@string/btn_cancel" android:textAllCaps="false" android:textColor="@color/m3_error" android:textSize="12sp" android:textStyle="bold" android:visibility="gone" />
+    </LinearLayout>
+
+    <ProgressBar
+        android:id="@+id/pbTransfer"
+        style="@android:style/Widget.ProgressBar.Horizontal"
+        android:layout_width="match_parent"
+        android:layout_height="8dp"
+        android:layout_marginTop="12dp"
+        android:max="1000"
+        android:progressDrawable="@drawable/m3_progress_horizontal" />
+
+    <LinearLayout
+        android:id="@+id/rowApproval"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="12dp"
+        android:gravity="end"
+        android:orientation="horizontal"
+        android:visibility="gone">
+        <Button android:id="@+id/btnDeclineOffer" android:layout_width="wrap_content" android:layout_height="38dp" android:layout_marginEnd="8dp" android:background="@drawable/bg_m3_btn_error" android:paddingStart="16dp" android:paddingEnd="16dp" android:stateListAnimator="@null" android:text="@string/action_decline" android:textAllCaps="false" android:textColor="@color/m3_on_error_container" android:textSize="13sp" android:textStyle="bold" />
+        <Button android:id="@+id/btnAcceptOffer" android:layout_width="wrap_content" android:layout_height="38dp" android:background="@drawable/bg_m3_btn_filled" android:paddingStart="18dp" android:paddingEnd="18dp" android:stateListAnimator="@null" android:text="@string/action_accept" android:textAllCaps="false" android:textColor="@color/m3_on_primary" android:textSize="13sp" android:textStyle="bold" />
+    </LinearLayout>
+</LinearLayout>
