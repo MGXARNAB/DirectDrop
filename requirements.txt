@@ -1,0 +1,2 @@
+# Optional: speeds up AES-256-GCM (DirectDrop PC already falls back to system OpenSSL libcrypto with zero pip installs)
+# cryptography>=41.0.0
