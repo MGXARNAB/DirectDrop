@@ -367,8 +367,17 @@ def format_bytes(num_bytes: int) -> str:
     return f"{num_bytes} B"
 
 
-def format_speed(bps: int) -> str:
-    return "" if bps <= 0 else f"{format_bytes(bps)}/s"
+def format_speed(bytes_per_sec: int) -> str:
+    if bytes_per_sec <= 0:
+        return ""
+    bits = float(bytes_per_sec) * 8.0
+    if bits < 1000.0:
+        return f"{bits:.0f} b/s"
+    for unit in ("Kb/s", "Mb/s", "Gb/s", "Tb/s"):
+        bits /= 1000.0
+        if bits < 1000.0 or unit == "Tb/s":
+            return f"{bits:.0f} {unit}" if bits >= 100.0 else f"{bits:.1f} {unit}"
+    return f"{bits:.0f} b/s"
 
 
 @dataclass

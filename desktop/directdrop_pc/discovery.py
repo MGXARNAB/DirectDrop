@@ -296,7 +296,7 @@ class DiscoveryDaemon:
         def _probe(candidate: str) -> None:
             url = f"http://{candidate}:{use_port}/api/v1/info"
             try:
-                req = urllib.request.Request(url, headers={"User-Agent": "DirectDrop-PC/2.1.1"})
+                req = urllib.request.Request(url, headers={"User-Agent": "DirectDrop-PC/2.1.2"})
                 with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
                     if resp.status != 200:
                         return

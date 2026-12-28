@@ -62,7 +62,7 @@ public final class SettingsActivity extends Activity {
         switchAdvanced = findViewById(R.id.switchAdvanced);
 
         switchAnimations.setChecked(PrefsStore.isAnimationsEnabled(this));
-        switchAnimations.setOnCheckedChangeListener((b, checked) -> PrefsStore.setAnimationsEnabled(this, checked));
+        switchAnimations.setOnCheckedChangeListener((b, checked) -> { PrefsStore.setAnimationsEnabled(this, checked); UiMotion.invalidateMotionCache(); });
         findViewById(R.id.rowAnimations).setOnClickListener(v -> switchAnimations.toggle());
 
         switchSaveGallery.setChecked(PrefsStore.isSaveToGalleryEnabled(this));

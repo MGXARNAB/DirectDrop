@@ -43,7 +43,9 @@ public final class DirectDropHttpServer {
     }
 
     private static final int MAX_JSON_BYTES = 64 * 1024;
-    private static final long MAX_FILE_BYTES = 4L * 1024L * 1024L * 1024L;
+    private static final long MAX_FILE_BYTES = 64L * 1024L * 1024L * 1024L;
+    private static final int SOCKET_BUF_BYTES = 512 * 1024;
+    private static final int STREAM_BUF_BYTES = 256 * 1024;
 
     private final Context appContext;
     private final SafDriveManager drive;
@@ -75,6 +77,7 @@ public final class DirectDropHttpServer {
         if (!running.compareAndSet(false, true)) return;
         serverSocket = new ServerSocket();
         serverSocket.setReuseAddress(true);
+        try { serverSocket.setReceiveBufferSize(SOCKET_BUF_BYTES); } catch (IOException ignored) {}
         serverSocket.bind(new InetSocketAddress("0.0.0.0", port), 64);
         pool = Executors.newCachedThreadPool();
         acceptThread = new Thread(this::acceptLoop, "dd-http-accept");
@@ -97,6 +100,8 @@ public final class DirectDropHttpServer {
             try {
                 final Socket sock = serverSocket.accept();
                 sock.setTcpNoDelay(true);
+                try { sock.setReceiveBufferSize(SOCKET_BUF_BYTES); } catch (IOException ignored) {}
+                try { sock.setSendBufferSize(SOCKET_BUF_BYTES); } catch (IOException ignored) {}
                 sock.setSoTimeout(30_000);
                 ExecutorService ex = pool;
                 if (ex != null && !ex.isShutdown()) ex.execute(() -> handleSocket(sock));
@@ -110,8 +115,8 @@ public final class DirectDropHttpServer {
     private void handleSocket(Socket sock) {
         String remoteIp = sock.getInetAddress() != null ? SecurityUtils.normalizeIp(sock.getInetAddress().getHostAddress()) : "";
         try (Socket s = sock;
-             BufferedInputStream in = new BufferedInputStream(s.getInputStream(), 32 * 1024);
-             BufferedOutputStream out = new BufferedOutputStream(s.getOutputStream(), 32 * 1024)) {
+             BufferedInputStream in = new BufferedInputStream(s.getInputStream(), STREAM_BUF_BYTES);
+             BufferedOutputStream out = new BufferedOutputStream(s.getOutputStream(), STREAM_BUF_BYTES)) {
 
             String reqLine = readLine(in);
             if (reqLine == null || reqLine.isEmpty()) return;
@@ -173,6 +178,13 @@ public final class DirectDropHttpServer {
                 }
             }
 
+            if ("OPTIONS".equals(method)) {
+                Map<String, String> h = new LinkedHashMap<>();
+                h.put("Content-Length", "0");
+                writeStatusAndHeaders(out, 204, "No Content", h);
+                out.flush();
+                return;
+            }
             if ("GET".equals(method) || "HEAD".equals(method)) handleGet(s, out, path, qs, headers, remoteIp, "HEAD".equals(method));
             else if ("POST".equals(method)) handlePost(s, in, out, path, qs, headers, remoteIp);
             else if ("PUT".equals(method)) handlePut(in, out, path, headers);
@@ -573,8 +585,8 @@ public final class DirectDropHttpServer {
         out.flush();
 
         ChunkedOutputStream chunked = new ChunkedOutputStream(out);
-        try (ZipOutputStream zos = new ZipOutputStream(new BufferedOutputStream(chunked, 64 * 1024))) {
-            byte[] buf = new byte[128 * 1024];
+        try (ZipOutputStream zos = new ZipOutputStream(new BufferedOutputStream(chunked, 256 * 1024))) {
+            byte[] buf = new byte[256 * 1024];
             Set<String> used = new HashSet<>();
             for (SafDriveManager.ZipItem zi : items) {
                 if (!used.add(zi.arcPath)) continue;
@@ -610,6 +622,10 @@ public final class DirectDropHttpServer {
         sb.append("X-Content-Type-Options: nosniff\r\n");
         sb.append("X-Frame-Options: DENY\r\n");
         sb.append("Referrer-Policy: no-referrer\r\n");
+        sb.append("Access-Control-Allow-Origin: *\r\n");
+        sb.append("Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS, HEAD\r\n");
+        sb.append("Access-Control-Allow-Headers: Content-Type, Authorization, Range\r\n");
+        sb.append("Access-Control-Allow-Private-Network: true\r\n");
         for (Map.Entry<String, String> e : extra.entrySet()) {
             sb.append(e.getKey()).append(": ").append(e.getValue()).append("\r\n");
         }
@@ -749,23 +765,53 @@ public final class DirectDropHttpServer {
 
     private static final class ChunkedInputStream extends InputStream {
         private final InputStream src;
+        private final byte[] oneByte = new byte[1];
+        private final byte[] lineBuf = new byte[128];
         private long chunkRemaining = 0L;
         private boolean eof = false;
 
         ChunkedInputStream(InputStream src) { this.src = src; }
 
+        private int readHeaderLineLen() throws IOException {
+            int pos = 0;
+            while (true) {
+                int b = src.read();
+                if (b == -1) return pos == 0 ? -1 : pos;
+                if (b == '\n') {
+                    if (pos > 0 && lineBuf[pos - 1] == '\r') pos--;
+                    return pos;
+                }
+                if (pos < lineBuf.length) lineBuf[pos++] = (byte) b;
+                else throw new IOException("Chunk header too long");
+            }
+        }
+
         private boolean ensureChunk() throws IOException {
             if (eof) return false;
             if (chunkRemaining > 0L) return true;
-            String line = readLine(src);
-            if (line == null) { eof = true; return false; }
-            int semi = line.indexOf(';');
-            String hex = (semi >= 0 ? line.substring(0, semi) : line).trim();
-            long size;
-            try { size = Long.parseLong(hex, 16); } catch (NumberFormatException e) { throw new IOException("Invalid chunk size"); }
+            int len;
+            do {
+                len = readHeaderLineLen();
+                if (len < 0) { eof = true; return false; }
+            } while (len == 0);
+
+            long size = 0L;
+            boolean sawHex = false;
+            for (int i = 0; i < len; i++) {
+                int ch = lineBuf[i] & 0xFF;
+                if (ch == ';') break;
+                if (ch == ' ' || ch == '\t') continue;
+                int d;
+                if (ch >= '0' && ch <= '9') d = ch - '0';
+                else if (ch >= 'a' && ch <= 'f') d = 10 + (ch - 'a');
+                else if (ch >= 'A' && ch <= 'F') d = 10 + (ch - 'A');
+                else throw new IOException("Invalid chunk size");
+                size = (size << 4) | d;
+                sawHex = true;
+            }
+            if (!sawHex) throw new IOException("Invalid chunk size");
             if (size <= 0L) {
-                String trail;
-                while ((trail = readLine(src)) != null && !trail.isEmpty()) {}
+                while (readHeaderLineLen() > 0) {}
                 eof = true;
                 return false;
             }
@@ -779,9 +825,8 @@ public final class DirectDropHttpServer {
         }
 
         @Override public int read() throws IOException {
-            byte[] one = new byte[1];
-            int n = read(one, 0, 1);
-            return n <= 0 ? -1 : (one[0] & 0xFF);
+            int n = read(oneByte, 0, 1);
+            return n <= 0 ? -1 : (oneByte[0] & 0xFF);
         }
 
         @Override public int read(byte[] b, int off, int len) throws IOException {

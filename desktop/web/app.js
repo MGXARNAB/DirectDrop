@@ -2,7 +2,7 @@
   "use strict";
 
   const $ = (id) => document.getElementById(id);
-  const GITHUB_AVATAR_URL = "https://github.com/MGXARNAB.png";
+  const AVATAR_URL = "avatar.png";
 
   const ICONS = {
     logo: '<path d="M12 3L5 10h4.5v6h5v-6H19L12 3zm-6 16v2h12v-2H6z"/>',
@@ -57,6 +57,16 @@
     let v = Number(n);
     while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
     return (v >= 100 || i === 0 ? v.toFixed(0) : v.toFixed(1)) + " " + u[i];
+  }
+
+  function fmtSpeed(bytesPerSec) {
+    if (!bytesPerSec || bytesPerSec <= 0) return "";
+    let bits = Number(bytesPerSec) * 8;
+    if (bits < 1000) return bits.toFixed(0) + " b/s";
+    const u = ["Kb/s", "Mb/s", "Gb/s", "Tb/s"];
+    let i = -1;
+    while (bits >= 1000 && i < u.length - 1) { bits /= 1000; i++; }
+    return (bits >= 100 ? bits.toFixed(0) : bits.toFixed(1)) + " " + u[i];
   }
 
   function parsePeerBaseUrl(raw) {
@@ -394,7 +404,7 @@
     if (e.target === $("dialogBackdrop")) closeDialog();
   };
 
-  // Developer avatar uses the GitHub avatar URL directly; falls back to "M" monogram if offline.
+  // Developer avatar loads strictly from local avatar.png; falls back to "M" monogram if absent.
   function bindDevAvatars(scope) {
     (scope || document).querySelectorAll("img.dev-avatar-img").forEach((img) => {
       if (img.dataset.bound === "1") return;
@@ -410,12 +420,12 @@
   function openCreditsDialog() {
     openDialog(`
       <h3>About DirectDrop</h3>
-      <div class="muted">v2.1.1 · Local LAN file sharing &amp; media streaming · GPL-3.0</div>
+      <div class="muted">v2.1.2 · Local LAN file sharing &amp; media streaming · GPL-3.0</div>
       <div class="stack">
         <div class="credit-item">
           <div class="dev-credit">
             <div class="dev-avatar">
-              <img class="dev-avatar-img" src="${GITHUB_AVATAR_URL}" alt="mgxarnab" referrerpolicy="no-referrer" />
+              <img class="dev-avatar-img" src="${AVATAR_URL}" alt="mgxarnab" />
             </div>
             <div class="dev-meta">
               <div class="credit-head">
@@ -895,7 +905,7 @@
     box.innerHTML = state.transfers.map((t) => {
       const isOut = t.direction === "OUTGOING";
       const pillCls = t.state === "DONE" ? "done" : (t.state === "TRANSFERRING" || t.state === "PENDING_APPROVAL") ? "active" : "fail";
-      const spd = t.speedBps > 0 ? ` · ${fmtBytes(t.speedBps)}/s` : "";
+      const spd = t.speedBps > 0 ? ` · ${fmtSpeed(t.speedBps)}` : "";
       return `
         <div class="tx-card">
           <div class="tx-head">

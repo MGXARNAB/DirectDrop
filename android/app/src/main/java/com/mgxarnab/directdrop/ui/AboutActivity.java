@@ -18,7 +18,7 @@ import com.mgxarnab.directdrop.util.UiMotion;
 import java.io.InputStream;
 
 public final class AboutActivity extends Activity {
-    private static final String[] AVATAR_CANDIDATES = {"avatar.png", "avatar.jpg", "avatar.webp"};
+    private static final String AVATAR_ASSET = "avatar.png";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -81,17 +81,33 @@ public final class AboutActivity extends Activity {
         });
         frame.setClipToOutline(true);
 
-        Bitmap bmp = null;
-        for (String assetName : AVATAR_CANDIDATES) {
-            try (InputStream is = getAssets().open(assetName)) {
-                bmp = BitmapFactory.decodeStream(is);
-                if (bmp != null) break;
-            } catch (Exception ignored) {}
-        }
+        Bitmap bmp = decodeSampledAsset(AVATAR_ASSET, 256);
         if (bmp != null) {
             iv.setImageBitmap(bmp);
             iv.setVisibility(View.VISIBLE);
             if (fallback != null) fallback.setVisibility(View.GONE);
+        }
+    }
+
+    private Bitmap decodeSampledAsset(String assetName, int maxDim) {
+        try {
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            try (InputStream is = getAssets().open(assetName)) {
+                BitmapFactory.decodeStream(is, null, bounds);
+            }
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null;
+            int sample = 1;
+            while (bounds.outWidth / sample > maxDim && bounds.outHeight / sample > maxDim) {
+                sample *= 2;
+            }
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inSampleSize = sample;
+            try (InputStream is = getAssets().open(assetName)) {
+                return BitmapFactory.decodeStream(is, null, opts);
+            }
+        } catch (Exception ignored) {
+            return null;
         }
     }
 

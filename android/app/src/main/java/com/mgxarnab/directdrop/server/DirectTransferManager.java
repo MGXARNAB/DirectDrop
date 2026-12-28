@@ -17,6 +17,7 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -26,11 +27,14 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
+import java.net.InetSocketAddress;
+import java.net.Socket;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyPair;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -52,6 +56,10 @@ public final class DirectTransferManager {
         void onIncomingOffer(TransferItem offer);
         void onOfferDismissed(String offerId);
         void onPinRequired(TransferItem item);
+    }
+
+    public interface ActiveTransferCallback {
+        void onActiveTransfersChanged(boolean hasActive);
     }
 
     public static final class FileSpec {
@@ -136,6 +144,7 @@ public final class DirectTransferManager {
         public volatile String suppliedPin;
         public volatile List<Integer> acceptedIndices;
         public volatile HttpURLConnection activeConn;
+        public volatile Socket activeSocket;
         public final CountDownLatch decisionLatch = new CountDownLatch(1);
 
         public TransferItem(String id, Direction direction, String peerName, String peerDeviceId, String peerBaseUrl,
@@ -187,6 +196,8 @@ public final class DirectTransferManager {
     private final Map<String, TransferItem> transfers = new LinkedHashMap<>();
     private final CopyOnWriteArrayList<TransferListener> listeners = new CopyOnWriteArrayList<>();
     private final ExecutorService ioPool = Executors.newCachedThreadPool();
+    private volatile ActiveTransferCallback activeTransferCallback;
+    private boolean lastHasActive = false;
 
     public DirectTransferManager(Context context) {
         this.context = context.getApplicationContext();
@@ -195,9 +206,24 @@ public final class DirectTransferManager {
 
     public void addListener(TransferListener l) { listeners.addIfAbsent(l); }
     public void removeListener(TransferListener l) { listeners.remove(l); }
-    public void shutdown() { ioPool.shutdownNow(); }
+    public void setActiveTransferCallback(ActiveTransferCallback cb) { this.activeTransferCallback = cb; }
+    public void shutdown() {
+        ioPool.shutdownNow();
+        ActiveTransferCallback cb = activeTransferCallback;
+        if (cb != null) cb.onActiveTransfersChanged(false);
+    }
 
     private void notifyTransfers() {
+        boolean hasActive = getActiveCount() > 0;
+        boolean changed;
+        synchronized (lock) {
+            changed = (hasActive != lastHasActive);
+            lastHasActive = hasActive;
+        }
+        if (changed) {
+            ActiveTransferCallback cb = activeTransferCallback;
+            if (cb != null) cb.onActiveTransfersChanged(hasActive);
+        }
         for (TransferListener l : listeners) l.onTransfersUpdated();
     }
 
@@ -351,7 +377,7 @@ public final class DirectTransferManager {
                 item.transferredBytes = plainWritten;
                 item.completedFiles = 1;
                 item.uploadToken = null;
-                item.sessionKey = null;
+                zeroKey(item);
                 item.state = TransferItem.State.DONE;
                 item.message = "Message received";
                 persistHistoryIfEnabled();
@@ -375,16 +401,22 @@ public final class DirectTransferManager {
 
         final long baseDone = item.transferredBytes;
         final long startNs = System.nanoTime();
-        final long[] lastNotify = new long[]{0L};
+        final long[] lastNs = new long[]{startNs};
+        final long[] lastBytes = new long[]{0L};
+        final double[] emaBps = new double[]{0.0};
 
-        try (OutputStream out = target.stream) {
+        try (OutputStream out = new BufferedOutputStream(target.stream, 256 * 1024)) {
             long plainWritten = E2eCrypto.decryptStream(in, out, item.sessionKey, item.id, fileIndex, item.canceled, bytesDone -> {
-                long nowMs = System.currentTimeMillis();
-                if (nowMs - lastNotify[0] >= 120L) {
-                    lastNotify[0] = nowMs;
+                long nowNs = System.nanoTime();
+                long dtNs = nowNs - lastNs[0];
+                if (dtNs >= 180_000_000L) {
+                    long deltaBytes = bytesDone - lastBytes[0];
+                    lastNs[0] = nowNs;
+                    lastBytes[0] = bytesDone;
+                    double inst = deltaBytes / (dtNs / 1_000_000_000.0);
+                    emaBps[0] = emaBps[0] <= 0.0 ? inst : (emaBps[0] * 0.65 + inst * 0.35);
                     item.transferredBytes = baseDone + bytesDone;
-                    double sec = Math.max(0.05, (System.nanoTime() - startNs) / 1_000_000_000.0);
-                    item.speedBps = (long) (bytesDone / sec);
+                    item.speedBps = (long) emaBps[0];
                     item.message = "Receiving " + (item.completedFiles + 1) + "/" + item.expectedFileCount + " · " + item.getPercent() + "%";
                     notifyTransfers();
                 }
@@ -397,7 +429,7 @@ public final class DirectTransferManager {
             item.lastSavedMime = target.mime;
             if (item.completedFiles >= item.expectedFileCount) {
                 item.uploadToken = null;
-                item.sessionKey = null;
+                zeroKey(item);
                 item.state = TransferItem.State.DONE;
                 item.message = target.savedLocationLabel;
                 persistHistoryIfEnabled();
@@ -408,6 +440,7 @@ public final class DirectTransferManager {
             return true;
         } catch (Exception e) {
             target.deleteOnFailure();
+            zeroKey(item);
             if (item.canceled.get()) {
                 item.state = TransferItem.State.CANCELED;
                 item.message = "Canceled";
@@ -432,6 +465,11 @@ public final class DirectTransferManager {
         }
         item.decisionLatch.countDown();
         notifyOfferDismissed(transferId);
+        zeroKey(item);
+        Socket sock = item.activeSocket;
+        if (sock != null) {
+            ioPool.execute(() -> { try { sock.close(); } catch (Exception ignored) {} });
+        }
         HttpURLConnection conn = item.activeConn;
         if (conn != null) {
             ioPool.execute(() -> { try { conn.disconnect(); } catch (Exception ignored) {} });
@@ -478,6 +516,11 @@ public final class DirectTransferManager {
         if (old == null || old.peerBaseUrl == null || old.files.isEmpty()) return;
         old.suppliedPin = pin == null ? "" : pin.trim();
         old.canceled.set(false);
+        old.transferredBytes = 0L;
+        old.completedFiles = 0;
+        old.speedBps = 0L;
+        old.remoteOfferId = null;
+        old.activeSocket = null;
         old.state = TransferItem.State.TRANSFERRING;
         old.message = "Verifying PIN…";
         notifyTransfers();
@@ -735,51 +778,147 @@ public final class DirectTransferManager {
 
     private InputStream openSpecStream(FileSpec fs) throws IOException {
         if (fs.inlineText != null) return new ByteArrayInputStream(fs.inlineText.getBytes(StandardCharsets.UTF_8));
-        if (fs.sourceFile != null) return new FileInputStream(fs.sourceFile);
+        if (fs.sourceFile != null) return new BufferedInputStream(new FileInputStream(fs.sourceFile), 256 * 1024);
         if (fs.sourceUri != null) {
             InputStream is = context.getContentResolver().openInputStream(fs.sourceUri);
-            if (is != null) return is;
+            if (is != null) return new BufferedInputStream(is, 256 * 1024);
         }
         throw new IOException("Cannot open selected item");
     }
 
     private long streamEncryptedSpec(String targetUrl, FileSpec fs, byte[] aesKey, String remoteOfferId,
                                      int fileIndex, int pos, int totalFiles, long baseSent, TransferItem item) throws Exception {
-        HttpURLConnection conn = (HttpURLConnection) new URL(targetUrl).openConnection();
-        item.activeConn = conn;
-        conn.setRequestMethod("POST");
-        conn.setDoOutput(true);
-        conn.setConnectTimeout(10_000);
-        conn.setReadTimeout(60_000);
-        conn.setRequestProperty("Content-Type", "application/octet-stream");
-        conn.setChunkedStreamingMode(64 * 1024);
+        URL u = new URL(targetUrl);
+        String host = u.getHost();
+        int port = u.getPort() > 0 ? u.getPort() : 80;
+        String reqPath = u.getFile();
+        if (reqPath == null || reqPath.isEmpty()) reqPath = "/";
 
-        final long startNs = System.nanoTime();
-        final long[] lastNotify = new long[]{0L};
-        long plainSent;
-        try (InputStream plainIn = openSpecStream(fs);
-             OutputStream cipherOut = conn.getOutputStream()) {
-            plainSent = E2eCrypto.encryptStream(plainIn, cipherOut, aesKey, remoteOfferId, fileIndex, item.canceled, done -> {
-                long nowMs = System.currentTimeMillis();
-                if (nowMs - lastNotify[0] >= 120L) {
-                    lastNotify[0] = nowMs;
-                    item.transferredBytes = baseSent + done;
-                    double sec = Math.max(0.05, (System.nanoTime() - startNs) / 1_000_000_000.0);
-                    item.speedBps = (long) (done / sec);
-                    item.message = "Sending " + (pos + 1) + "/" + totalFiles + " · " + item.getPercent() + "%";
-                    notifyTransfers();
+        Socket sock = new Socket();
+        item.activeSocket = sock;
+        try {
+            sock.setTcpNoDelay(true);
+            try { sock.setSendBufferSize(512 * 1024); } catch (IOException ignored) {}
+            try { sock.setReceiveBufferSize(256 * 1024); } catch (IOException ignored) {}
+            sock.connect(new InetSocketAddress(host, port), 10_000);
+            sock.setSoTimeout(60_000);
+
+            final BufferedOutputStream rawOut = new BufferedOutputStream(sock.getOutputStream(), 288 * 1024);
+            String reqHdr = "POST " + reqPath + " HTTP/1.1\r\n"
+                    + "Host: " + host + ":" + port + "\r\n"
+                    + "Content-Type: application/octet-stream\r\n"
+                    + "Transfer-Encoding: chunked\r\n"
+                    + "User-Agent: DirectDrop-Android/2.1.2\r\n"
+                    + "Connection: close\r\n\r\n";
+            rawOut.write(reqHdr.getBytes(StandardCharsets.US_ASCII));
+
+            final OutputStream chunkedOut = new OutputStream() {
+                private final byte[] crlf = new byte[]{'\r', '\n'};
+                @Override public void write(int b) throws IOException { write(new byte[]{(byte) b}, 0, 1); }
+                @Override public void write(byte[] b, int off, int len) throws IOException {
+                    if (len <= 0) return;
+                    rawOut.write((Integer.toHexString(len) + "\r\n").getBytes(StandardCharsets.US_ASCII));
+                    rawOut.write(b, off, len);
+                    rawOut.write(crlf, 0, 2);
                 }
-            });
+                @Override public void flush() throws IOException { rawOut.flush(); }
+            };
+
+            final long startNs = System.nanoTime();
+            final long[] lastNs = new long[]{startNs};
+            final long[] lastBytes = new long[]{0L};
+            final double[] emaBps = new double[]{0.0};
+            long plainSent;
+
+            try (InputStream plainIn = openSpecStream(fs)) {
+                plainSent = E2eCrypto.encryptStream(plainIn, chunkedOut, aesKey, remoteOfferId, fileIndex, item.canceled, done -> {
+                    long nowNs = System.nanoTime();
+                    long dtNs = nowNs - lastNs[0];
+                    if (dtNs >= 180_000_000L) {
+                        long deltaBytes = done - lastBytes[0];
+                        lastNs[0] = nowNs;
+                        lastBytes[0] = done;
+                        double inst = deltaBytes / (dtNs / 1_000_000_000.0);
+                        emaBps[0] = emaBps[0] <= 0.0 ? inst : (emaBps[0] * 0.65 + inst * 0.35);
+                        item.transferredBytes = baseSent + done;
+                        item.speedBps = (long) emaBps[0];
+                        item.message = "Sending " + (pos + 1) + "/" + totalFiles + " · " + item.getPercent() + "%";
+                        notifyTransfers();
+                    }
+                });
+            }
+
+            rawOut.write("0\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+            rawOut.flush();
+
+            // Read HTTP/1.1 status line and optional error body
+            BufferedInputStream respIn = new BufferedInputStream(sock.getInputStream(), 8 * 1024);
+            String statusLine = readAsciiLine(respIn);
+            int code = parseHttpStatusCode(statusLine);
+            int contentLen = -1;
+            String hdrLine;
+            while ((hdrLine = readAsciiLine(respIn)) != null && !hdrLine.isEmpty()) {
+                int colon = hdrLine.indexOf(':');
+                if (colon > 0 && hdrLine.substring(0, colon).trim().equalsIgnoreCase("content-length")) {
+                    try { contentLen = Integer.parseInt(hdrLine.substring(colon + 1).trim()); } catch (NumberFormatException ignored) {}
+                }
+            }
+            if (code < 200 || code >= 300) {
+                String errBody = readFixedOrAll(respIn, contentLen, 8192);
+                throw new IOException(parseErrorMessage(errBody, "Upload failed (HTTP " + code + ")"));
+            }
+            return plainSent;
         } finally {
-            item.activeConn = null;
+            item.activeSocket = null;
+            try { sock.close(); } catch (IOException ignored) {}
         }
-        int code = conn.getResponseCode();
-        String errBody = code >= 400 ? readStreamQuiet(conn.getErrorStream()) : "";
-        conn.disconnect();
-        if (code < 200 || code >= 300) {
-            throw new IOException(parseErrorMessage(errBody, "Upload failed (HTTP " + code + ")"));
+    }
+
+    private static void zeroKey(TransferItem item) {
+        byte[] k = item.sessionKey;
+        item.sessionKey = null;
+        if (k != null) Arrays.fill(k, (byte) 0);
+    }
+
+    private static String readAsciiLine(InputStream in) throws IOException {
+        ByteArrayOutputStream bos = new ByteArrayOutputStream(128);
+        int prev = -1;
+        while (true) {
+            int b = in.read();
+            if (b == -1) return bos.size() == 0 ? null : new String(bos.toByteArray(), StandardCharsets.ISO_8859_1);
+            if (b == '\n') {
+                byte[] arr = bos.toByteArray();
+                int len = (prev == '\r' && arr.length > 0) ? arr.length - 1 : arr.length;
+                return new String(arr, 0, len, StandardCharsets.ISO_8859_1);
+            }
+            if (bos.size() < 4096) bos.write(b);
+            prev = b;
         }
-        return plainSent;
+    }
+
+    private static int parseHttpStatusCode(String statusLine) {
+        if (statusLine == null) return 0;
+        String[] parts = statusLine.split(" ");
+        if (parts.length < 2) return 0;
+        try { return Integer.parseInt(parts[1].trim()); } catch (NumberFormatException e) { return 0; }
+    }
+
+    private static String readFixedOrAll(InputStream in, int contentLen, int maxBytes) {
+        try {
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            byte[] buf = new byte[1024];
+            int limit = contentLen >= 0 ? Math.min(contentLen, maxBytes) : maxBytes;
+            int total = 0;
+            while (total < limit) {
+                int n = in.read(buf, 0, Math.min(buf.length, limit - total));
+                if (n <= 0) break;
+                bos.write(buf, 0, n);
+                total += n;
+            }
+            return new String(bos.toByteArray(), StandardCharsets.UTF_8);
+        } catch (Exception e) {
+            return "";
+        }
     }
 
     // ==================== REMOTE SHARED FOLDER BROWSE & DOWNLOAD ====================
@@ -842,22 +981,26 @@ public final class DirectTransferManager {
                 int code = conn.getResponseCode();
                 if (code != 200) throw new IOException("HTTP " + code);
 
-                long startNs = System.nanoTime();
-                long lastNotify = 0L;
+                long lastNs = System.nanoTime();
+                long lastBytes = 0L;
+                double emaBps = 0.0;
                 long got = 0L;
-                try (InputStream is = new BufferedInputStream(conn.getInputStream(), 64 * 1024);
-                     OutputStream out = target.stream) {
+                try (InputStream is = new BufferedInputStream(conn.getInputStream(), 256 * 1024);
+                     OutputStream out = new BufferedOutputStream(target.stream, 256 * 1024)) {
                     byte[] buf = new byte[256 * 1024];
                     int n;
                     while (!item.canceled.get() && (n = is.read(buf)) > 0) {
                         out.write(buf, 0, n);
                         got += n;
-                        long nowMs = System.currentTimeMillis();
-                        if (nowMs - lastNotify >= 120L) {
-                            lastNotify = nowMs;
+                        long nowNs = System.nanoTime();
+                        long dtNs = nowNs - lastNs;
+                        if (dtNs >= 180_000_000L) {
+                            double inst = (got - lastBytes) / (dtNs / 1_000_000_000.0);
+                            emaBps = emaBps <= 0.0 ? inst : (emaBps * 0.65 + inst * 0.35);
+                            lastNs = nowNs;
+                            lastBytes = got;
                             item.transferredBytes = got;
-                            double sec = Math.max(0.05, (System.nanoTime() - startNs) / 1_000_000_000.0);
-                            item.speedBps = (long) (got / sec);
+                            item.speedBps = (long) emaBps;
                             item.message = "Downloading · " + item.getPercent() + "%";
                             notifyTransfers();
                         }

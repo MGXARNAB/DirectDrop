@@ -675,7 +675,7 @@ class DirectTransferManager:
             conn.putrequest("POST", path)
             conn.putheader("Content-Type", "application/octet-stream")
             conn.putheader("Transfer-Encoding", "chunked")
-            conn.putheader("User-Agent", "DirectDrop-PC/2.1.1")
+            conn.putheader("User-Agent", "DirectDrop-PC/2.1.2")
             conn.endheaders()
 
             class _ChunkedWriter:
@@ -726,7 +726,7 @@ class DirectTransferManager:
         url = f"{base_url}/api/drive/files"
         if vpath:
             url += f"?path={urllib.parse.quote(vpath)}"
-        headers = {"User-Agent": "DirectDrop-PC/2.1.1"}
+        headers = {"User-Agent": "DirectDrop-PC/2.1.2"}
         if password:
             import base64
             tok = base64.b64encode(f"directdrop:{password}".encode("utf-8")).decode("ascii")
@@ -779,7 +779,7 @@ class DirectTransferManager:
             dest = unique_filepath(save_dir, entry.name)
             tmp = dest + ".ddpart"
             dl_url = f"{base_url}/api/drive/download?path={urllib.parse.quote(entry.path)}"
-            headers = {"User-Agent": "DirectDrop-PC/2.1.1"}
+            headers = {"User-Agent": "DirectDrop-PC/2.1.2"}
             if password:
                 import base64
                 headers["Authorization"] = "Basic " + base64.b64encode(f"directdrop:{password}".encode("utf-8")).decode("ascii")
@@ -838,7 +838,7 @@ class DirectTransferManager:
         req = urllib.request.Request(
             url,
             data=data,
-            headers={"Content-Type": "application/json", "User-Agent": "DirectDrop-PC/2.1.1"},
+            headers={"Content-Type": "application/json", "User-Agent": "DirectDrop-PC/2.1.2"},
             method="POST",
         )
         try:
@@ -856,7 +856,7 @@ class DirectTransferManager:
 
     @staticmethod
     def _get_json(url: str, timeout: float = 10.0, extra_headers: Optional[Dict[str, str]] = None) -> Tuple[int, str]:
-        headers = {"User-Agent": "DirectDrop-PC/2.1.1"}
+        headers = {"User-Agent": "DirectDrop-PC/2.1.2"}
         if extra_headers:
             headers.update(extra_headers)
         req = urllib.request.Request(url, headers=headers, method="GET")

@@ -11,7 +11,10 @@ import android.content.pm.ServiceInfo;
 import android.graphics.drawable.Icon;
 import android.os.Binder;
 import android.os.Build;
+import android.content.Context;
+import android.net.wifi.WifiManager;
 import android.os.IBinder;
+import android.os.PowerManager;
 import com.mgxarnab.directdrop.MainActivity;
 import com.mgxarnab.directdrop.R;
 import com.mgxarnab.directdrop.util.PrefsStore;
@@ -55,6 +58,9 @@ public final class DirectDropService extends Service implements SharedPreference
 
     private volatile ServerState currentState = ServerState.stopped();
     private volatile boolean userRequestedRunning;
+    private final Object perfLockGuard = new Object();
+    private PowerManager.WakeLock transferWakeLock;
+    private WifiManager.WifiLock transferWifiLock;
 
     @Override
     public void onCreate() {
@@ -63,6 +69,7 @@ public final class DirectDropService extends Service implements SharedPreference
         hub = new LanRoomHub();
         drive = new SafDriveManager(getApplicationContext());
         directTransfers = new DirectTransferManager(getApplicationContext());
+        directTransfers.setActiveTransferCallback(this::onActiveTransfersChanged);
         access = new ClientAccessManager(PrefsStore.isIpApproveEnabled(getApplicationContext()));
         access.setPendingListener(rec -> {
             for (ServiceListener l : listeners) l.onPendingClient(rec);
@@ -244,6 +251,7 @@ public final class DirectDropService extends Service implements SharedPreference
     }
 
     private void stopHttpInternal() {
+        releaseTransferPerfLocks();
         udpDaemon.stop();
         if (httpServer != null) {
             httpServer.stop();
@@ -329,8 +337,57 @@ public final class DirectDropService extends Service implements SharedPreference
                 .unregisterOnSharedPreferenceChangeListener(this);
         networkMonitor.stop();
         stopHttpInternal();
+        releaseTransferPerfLocks();
         directTransfers.shutdown();
         worker.shutdownNow();
         super.onDestroy();
+    }
+
+    @SuppressWarnings("deprecation")
+    private void onActiveTransfersChanged(boolean hasActive) {
+        if (hasActive) {
+            synchronized (perfLockGuard) {
+                try {
+                    if (transferWakeLock == null) {
+                        PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+                        if (pm != null) {
+                            transferWakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "directdrop:transfer");
+                            transferWakeLock.setReferenceCounted(false);
+                        }
+                    }
+                    if (transferWakeLock != null && !transferWakeLock.isHeld()) {
+                        transferWakeLock.acquire(15L * 60L * 1000L);
+                    }
+                } catch (Exception ignored) {}
+                try {
+                    if (transferWifiLock == null) {
+                        WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+                        if (wm != null) {
+                            int mode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                                    ? WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                                    : WifiManager.WIFI_MODE_FULL_HIGH_PERF;
+                            transferWifiLock = wm.createWifiLock(mode, "directdrop:wifi_transfer");
+                            transferWifiLock.setReferenceCounted(false);
+                        }
+                    }
+                    if (transferWifiLock != null && !transferWifiLock.isHeld()) {
+                        transferWifiLock.acquire();
+                    }
+                } catch (Exception ignored) {}
+            }
+        } else {
+            releaseTransferPerfLocks();
+        }
+    }
+
+    private void releaseTransferPerfLocks() {
+        synchronized (perfLockGuard) {
+            try {
+                if (transferWifiLock != null && transferWifiLock.isHeld()) transferWifiLock.release();
+            } catch (Exception ignored) {}
+            try {
+                if (transferWakeLock != null && transferWakeLock.isHeld()) transferWakeLock.release();
+            } catch (Exception ignored) {}
+        }
     }
 }

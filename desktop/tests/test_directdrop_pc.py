@@ -1,4 +1,4 @@
-"""Automated test suite for DirectDrop PC v2.1.1."""
+"""Automated test suite for DirectDrop PC v2.1.2."""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ from directdrop_pc.discovery import DiscoveryDaemon
 from directdrop_pc.drive import LocalDriveManager
 from directdrop_pc.http_server import DirectDropHttpServer
 from directdrop_pc.qr import make_qr_matrix, make_qr_svg
-from directdrop_pc.security import ClientAccessManager, hash_password, safe_join_inside, verify_password
+from directdrop_pc.security import ClientAccessManager, format_speed, hash_password, safe_join_inside, verify_password
 from directdrop_pc.transfers import DirectTransferManager
 from directdrop_pc.web_ui import get_web_asset
 
@@ -108,6 +108,9 @@ class TestDirectDropPC(unittest.TestCase):
         self.assertEqual(len(mat), len(mat[0]))
         svg = make_qr_svg("http://192.168.1.42:8765")
         self.assertTrue(svg.startswith("<svg") and svg.endswith("</svg>"))
+        self.assertEqual(format_speed(0), "")
+        self.assertEqual(format_speed(3 * 1024 * 1024), "25.2 Mb/s")
+        self.assertEqual(format_speed(125_000_000), "1.0 Gb/s")
 
     def test_split_web_ui_pc_only_credits_and_clean_comments(self):
         html = get_web_asset("index.html").decode("utf-8")
@@ -121,11 +124,11 @@ class TestDirectDropPC(unittest.TestCase):
         self.assertNotIn("<style>", html)
         self.assertNotIn("<script>", html)
 
-        # GitHub avatar link only (no local avatar.png dependency)
-        self.assertIn("https://github.com/MGXARNAB.png", html)
-        self.assertIn("https://github.com/MGXARNAB.png", js)
-        self.assertNotIn("avatar.png", html)
-        self.assertNotIn("avatar.png", js)
+        # Local avatar.png only (no external GitHub avatar requests)
+        self.assertIn('src="avatar.png"', html)
+        self.assertIn('const AVATAR_URL = "avatar.png";', js)
+        self.assertNotIn("MGXARNAB.png", html)
+        self.assertNotIn("MGXARNAB.png", js)
 
         # Zero emojis and no unwanted credits/bloat across split files
         combined = html + "\n" + css + "\n" + js
@@ -247,6 +250,25 @@ class TestDirectDropPC(unittest.TestCase):
                 with urllib.request.urlopen(f"{base_b}/api/v1/qr", timeout=5) as r:
                     self.assertIn("image/svg+xml", r.headers.get("Content-Type", ""))
                     self.assertIn(b"<svg", r.read())
+
+                # /avatar.png returns 404 when absent and 200 image/png when web/avatar.png exists
+                try:
+                    urllib.request.urlopen(f"{base_b}/avatar.png", timeout=5)
+                    self.fail("Expected 404 when avatar.png is absent")
+                except urllib.error.HTTPError as e:
+                    self.assertEqual(e.code, 404)
+
+                avatar_file = pathlib.Path(__file__).resolve().parent.parent / "web" / "avatar.png"
+                fake_png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 24
+                try:
+                    avatar_file.write_bytes(fake_png)
+                    with urllib.request.urlopen(f"{base_b}/avatar.png", timeout=5) as r:
+                        self.assertEqual(r.status, 200)
+                        self.assertEqual(r.headers.get("Content-Type"), "image/png")
+                        self.assertEqual(r.read(), fake_png)
+                finally:
+                    if avatar_file.exists():
+                        avatar_file.unlink()
 
                 # Host settings + roots add/remove
                 code, res = _post_json(f"{base_b}/api/v1/settings", {"deviceAlias": "Arnab-Linux", "quickSaveMode": QUICK_SAVE_ALL})

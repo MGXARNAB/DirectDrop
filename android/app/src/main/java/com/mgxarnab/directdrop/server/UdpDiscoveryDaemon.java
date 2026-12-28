@@ -41,6 +41,8 @@ public final class UdpDiscoveryDaemon {
     private final AtomicBoolean scanning = new AtomicBoolean(false);
     private final List<Thread> threads = new ArrayList<>();
     private WifiManager.MulticastLock multicastLock;
+    private volatile Set<String> cachedLocalIps = java.util.Collections.emptySet();
+    private volatile long cachedLocalIpsAtMs = 0L;
 
     public UdpDiscoveryDaemon(Context context, LanRoomHub hub) {
         this.context = context.getApplicationContext();
@@ -263,12 +265,38 @@ public final class UdpDiscoveryDaemon {
         } catch (Exception ignored) {}
     }
 
+    @SuppressWarnings("deprecation")
     private void listenMulticast() {
         try (MulticastSocket sock = new MulticastSocket(MULTICAST_PORT)) {
             sock.setReuseAddress(true);
             sock.setSoTimeout(1000);
             InetAddress group = InetAddress.getByName(PrefsStore.getMulticastGroup(context));
-            try { sock.joinGroup(group); } catch (Exception ignored) {}
+            InetSocketAddress groupAddr = new InetSocketAddress(group, MULTICAST_PORT);
+            List<NetworkInterface> joinedIfaces = new ArrayList<>();
+            try {
+                Enumeration<NetworkInterface> ifaces = NetworkInterface.getNetworkInterfaces();
+                while (ifaces != null && ifaces.hasMoreElements()) {
+                    NetworkInterface iface = ifaces.nextElement();
+                    if (!iface.isUp() || iface.isLoopback() || !iface.supportsMulticast()) continue;
+                    boolean hasLanV4 = false;
+                    Enumeration<InetAddress> addrs = iface.getInetAddresses();
+                    while (addrs.hasMoreElements()) {
+                        InetAddress a = addrs.nextElement();
+                        if (a instanceof Inet4Address && !SecurityUtils.isNonLanIp(a.getHostAddress())) {
+                            hasLanV4 = true;
+                            break;
+                        }
+                    }
+                    if (!hasLanV4) continue;
+                    try {
+                        sock.joinGroup(groupAddr, iface);
+                        joinedIfaces.add(iface);
+                    } catch (Exception ignored) {}
+                }
+            } catch (Exception ignored) {}
+            if (joinedIfaces.isEmpty()) {
+                try { sock.joinGroup(group); } catch (Exception ignored) {}
+            }
             byte[] buf = new byte[2048];
             while (running.get()) {
                 try {
@@ -278,14 +306,28 @@ public final class UdpDiscoveryDaemon {
                             new String(pkt.getData(), 0, pkt.getLength(), StandardCharsets.UTF_8));
                 } catch (SocketTimeoutException ignored) {}
             }
-            try { sock.leaveGroup(group); } catch (Exception ignored) {}
+            for (NetworkInterface iface : joinedIfaces) {
+                try { sock.leaveGroup(groupAddr, iface); } catch (Exception ignored) {}
+            }
+            if (joinedIfaces.isEmpty()) {
+                try { sock.leaveGroup(group); } catch (Exception ignored) {}
+            }
         } catch (Exception ignored) {}
+    }
+
+    private Set<String> getLocalIpsCached() {
+        long now = System.currentTimeMillis();
+        if (now - cachedLocalIpsAtMs > 5000L || cachedLocalIps.isEmpty()) {
+            cachedLocalIps = NetworkMonitor.getAllLocalIpv4s();
+            cachedLocalIpsAtMs = now;
+        }
+        return cachedLocalIps;
     }
 
     private void handlePacket(String rawIp, String rawJson) {
         String srcIp = SecurityUtils.normalizeIp(rawIp);
         if (srcIp.isEmpty() || SecurityUtils.isNonLanIp(srcIp)) return;
-        if (NetworkMonitor.getAllLocalIpv4s().contains(srcIp)) return;
+        if (getLocalIpsCached().contains(srcIp)) return;
 
         try {
             JSONObject obj = new JSONObject(rawJson);

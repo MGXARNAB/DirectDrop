@@ -321,7 +321,7 @@ class DirectDropHttpServer:
                 return False
 
             def _check_access(self, path: str) -> bool:
-                if self._is_host() or path.startswith("/api/v1/") or path in ("/", "/style.css", "/app.js", "/manifest.webmanifest"):
+                if self._is_host() or path.startswith("/api/v1/") or path in ("/", "/style.css", "/app.js", "/manifest.webmanifest", "/avatar.png"):
                     return True
                 allowed, state = ctx.access.check_and_touch(self._remote_ip(), self.headers.get("User-Agent") or "")
                 if not allowed:
@@ -437,6 +437,7 @@ class DirectDropHttpServer:
                     "/style.css": ("style.css", "text/css; charset=utf-8"),
                     "/app.js": ("app.js", "application/javascript; charset=utf-8"),
                     "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json; charset=utf-8"),
+                    "/avatar.png": ("avatar.png", "image/png"),
                 }
                 if path in static_assets:
                     fname, ctype = static_assets[path]

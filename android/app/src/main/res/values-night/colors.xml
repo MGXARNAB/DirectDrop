@@ -29,7 +29,7 @@
     <color name="m3_ripple">#2993CCFF</color>
     <color name="m3_ripple_on_primary">#33003251</color>
 
-    <color name="dd_status_running">#73DC9D</color>
+    <color name="dd_status_running">@color/m3_primary</color>
     <color name="dd_status_stopped">#89919E</color>
     <color name="dd_status_warn">#FFBA69</color>
     <color name="m3_disabled_bg">#1FE3E7EF</color>

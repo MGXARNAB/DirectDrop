@@ -6,7 +6,7 @@
 
 <p>
   <a href="https://github.com/MGXARNAB/DirectDrop/releases/latest">
-    <img src="https://img.shields.io/badge/Release-v2.1.1-3DDC84?style=for-the-badge&logo=github&logoColor=black" alt="Release v2.1.1" />
+    <img src="https://img.shields.io/badge/Release-v2.1.2-3DDC84?style=for-the-badge&logo=github&logoColor=black" alt="Release v2.1.2" />
   </a>
   <a href="https://mgxarnab.github.io/DirectDrop/">
     <img src="https://img.shields.io/badge/Web%20UI-Launch-005F94?style=for-the-badge&logo=githubpages&logoColor=white" alt="Launch Web UI" />
@@ -38,7 +38,7 @@
 
 ### Android (Native App)
 
-1. Download `DirectDrop-v2.1.1.apk` (~346 KB) from [GitHub Releases](https://github.com/MGXARNAB/DirectDrop/releases/latest).
+1. Download `DirectDrop-v2.1.2.apk` (~346 KB) from [GitHub Releases](https://github.com/MGXARNAB/DirectDrop/releases/latest).
 2. Install the APK (uninstall older debug builds first).
 3. Connect to Wi-Fi or a hotspot and open the app.
 
@@ -54,7 +54,7 @@ chmod +x desktop/launch-linux.sh
 ### Windows 10 / 11 (Desktop Only)
 
 1. Install [Python 3.8+](https://www.python.org/downloads/) with **Add Python to PATH** checked.
-2. Clone the repo (or extract `DirectDrop-PC-v2.1.1-v6.zip` from Releases).
+2. Clone the repo (or extract `DirectDrop-PC-v2.1.2-v6.zip` from Releases).
 3. Run `desktop\launch-windows.bat` (or `python desktop\run.py`).
 
 By default, `desktop/run.py` starts the LAN server on port `8765` and opens the desktop Web UI in a chromeless browser window. The [GitHub Pages UI](https://mgxarnab.github.io/DirectDrop/) auto-detects a running local desktop server on port `8765`. Mobile browsers and Termux are blocked on the PC version and pointed to the native Android app.
@@ -114,7 +114,7 @@ DirectDrop/
 
 ## Changelog
 
-- **v2.1.1:** Native Android APK (~346 KB), desktop-only Python server + split Web UI (`index.html`, `style.css`, `app.js`), GitHub avatar link, auto desktop server detection, fullscreen mode, Receive PIN, selective file accept, and multicast/chunked-upload fixes.
+- **v2.1.2:** Native Android APK (~346 KB), desktop-only Python server + split Web UI (`index.html`, `style.css`, `app.js`), GitHub avatar link, auto desktop server detection, fullscreen mode, Receive PIN, selective file accept, and multicast/chunked-upload fixes.
 - **v2.0.0:** Multi-root shared folders, recursive search, HTTP 206 media streaming, streaming ZIP downloads, drag-and-drop uploads, clipboard paste, `curl` CLI, password auth, read-only mode, and IP approval.
 - **v1.4.1:** Live Wi-Fi device discovery, device renaming, and 1-tap connect invites.
 

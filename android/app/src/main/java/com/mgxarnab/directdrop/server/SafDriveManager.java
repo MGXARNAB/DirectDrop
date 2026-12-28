@@ -11,6 +11,7 @@ import com.mgxarnab.directdrop.util.SecurityUtils;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
+import java.io.BufferedOutputStream;
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -477,8 +478,9 @@ public final class SafDriveManager {
         }
         if (createdFile == null) return new UploadResult(null, "Failed to create file in shared folder.");
 
-        try (OutputStream out = resolver.openOutputStream(createdFile)) {
-            if (out == null) throw new IllegalStateException("Cannot open output stream");
+        try (OutputStream rawOut = resolver.openOutputStream(createdFile)) {
+            if (rawOut == null) throw new IllegalStateException("Cannot open output stream");
+            BufferedOutputStream out = new BufferedOutputStream(rawOut, 256 * 1024);
             byte[] buf = new byte[256 * 1024];
             if (expectedBytes >= 0L) {
                 long remaining = expectedBytes;

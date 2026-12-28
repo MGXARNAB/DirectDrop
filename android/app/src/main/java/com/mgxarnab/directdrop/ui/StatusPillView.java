@@ -17,7 +17,7 @@ import com.mgxarnab.directdrop.util.UiMotion;
  * using an underdamped spring response and zero per-frame allocations.
  */
 public final class StatusPillView extends View {
-    private static final int SAMPLES = 120;
+    private static final int SAMPLES = 72;
     private static final int SHAPE_COUNT = 7;
 
     private static final float[] COS = new float[SAMPLES];
@@ -128,6 +128,17 @@ public final class StatusPillView extends View {
     protected void onVisibilityChanged(View changedView, int visibility) {
         super.onVisibilityChanged(changedView, visibility);
         if (visibility == VISIBLE && active && isAttachedToWindow() && !UiMotion.isReducedMotion(getContext())) {
+            startAnim();
+        } else {
+            stopAnim();
+        }
+    }
+
+    @Override
+    protected void onWindowVisibilityChanged(int visibility) {
+        super.onWindowVisibilityChanged(visibility);
+        if (visibility == VISIBLE && getVisibility() == VISIBLE && active
+                && isAttachedToWindow() && !UiMotion.isReducedMotion(getContext())) {
             startAnim();
         } else {
             stopAnim();

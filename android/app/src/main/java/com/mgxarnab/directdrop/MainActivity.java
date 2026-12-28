@@ -68,6 +68,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class MainActivity extends Activity
         implements DirectDropService.ServiceListener, DirectTransferManager.TransferListener {
@@ -130,6 +131,13 @@ public final class MainActivity extends Activity
     private String remotePeerUrl;
     private String remotePeerName;
     private String remoteBrowsePath = "";
+    private int filesRenderGen = 0;
+
+    private final AtomicBoolean transferRenderPending = new AtomicBoolean(false);
+    private final Runnable transferRenderTask = () -> {
+        transferRenderPending.set(false);
+        if (isUiAlive()) renderTransfers();
+    };
 
     private final Runnable nearbyPollTask = new Runnable() {
         @Override
@@ -150,7 +158,7 @@ public final class MainActivity extends Activity
             service.getTransferManager().addListener(MainActivity.this);
             renderNearbyDevices(true);
             renderTransfers();
-            refreshFilesTab();
+            if (currentTab == TAB_FILES) refreshFilesTab();
             for (DirectTransferManager.TransferItem pending : service.getTransferManager().getPendingOffersSnapshot()) {
                 showIncomingOfferDialog(pending);
             }
@@ -423,6 +431,7 @@ public final class MainActivity extends Activity
     @Override
     protected void onResume() {
         super.onResume();
+        UiMotion.invalidateMotionCache();
         syncAmbientAnimations();
     }
 
@@ -457,13 +466,16 @@ public final class MainActivity extends Activity
         bindService(new Intent(this, DirectDropService.class), connection, Context.BIND_AUTO_CREATE);
         mainHandler.removeCallbacks(nearbyPollTask);
         mainHandler.postDelayed(nearbyPollTask, 1200L);
-        if (currentTab == TAB_FILES) refreshFilesTab();
+        // Only refresh here if already bound; otherwise onServiceConnected() refreshes once bound
+        if (bound && currentTab == TAB_FILES) refreshFilesTab();
     }
 
     @Override
     protected void onStop() {
         super.onStop();
         mainHandler.removeCallbacks(nearbyPollTask);
+        mainHandler.removeCallbacks(transferRenderTask);
+        transferRenderPending.set(false);
         if (service != null) {
             service.removeListener(this);
             service.getTransferManager().removeListener(this);
@@ -814,7 +826,11 @@ public final class MainActivity extends Activity
     @Override public void onStateChanged(final ServerState state) { safeUi(() -> renderServerState(state)); }
     @Override public void onPendingClient(final ClientAccessManager.ClientRecord client) { safeUi(() -> showIpApprovalPrompt(client)); }
     @Override public void onFoldersChanged() { safeUi(this::refreshFilesTab); }
-    @Override public void onTransfersUpdated() { safeUi(this::renderTransfers); }
+    @Override public void onTransfersUpdated() {
+        if (transferRenderPending.compareAndSet(false, true)) {
+            mainHandler.post(transferRenderTask);
+        }
+    }
     @Override public void onIncomingOffer(final DirectTransferManager.TransferItem offer) {
         safeUi(() -> {
             renderTransfers();
@@ -994,6 +1010,7 @@ public final class MainActivity extends Activity
     }
 
     private void renderLocalFiles() {
+        final int gen = ++filesRenderGen;
         tvFilesHeader.setText(R.string.files_title_local);
         btnAddFolder.setVisibility(View.VISIBLE);
         btnFilesBackLocal.setVisibility(View.GONE);
@@ -1044,7 +1061,7 @@ public final class MainActivity extends Activity
             List<SafDriveManager.SafItem> sorted = new ArrayList<>(drive.listChildren(res.item.uri, false));
             sorted.sort((a, b) -> (a.isDirectory != b.isDirectory) ? (a.isDirectory ? -1 : 1) : a.name.compareToIgnoreCase(b.name));
             safeUi(() -> {
-                if (!targetPath.equals(localBrowsePath)) return;
+                if (gen != filesRenderGen || remotePeerUrl != null || !targetPath.equals(localBrowsePath)) return;
                 tvFilesEmpty.setText(R.string.empty_folder);
                 tvFilesEmpty.setVisibility(sorted.isEmpty() ? View.VISIBLE : View.GONE);
                 filesListContainer.removeAllViews();
@@ -1078,6 +1095,7 @@ public final class MainActivity extends Activity
     }
 
     private void renderRemoteFiles() {
+        final int gen = ++filesRenderGen;
         tvFilesHeader.setText(getString(R.string.files_title_remote, remotePeerName));
         btnAddFolder.setVisibility(View.GONE);
         btnFilesBackLocal.setVisibility(View.VISIBLE);
@@ -1097,7 +1115,8 @@ public final class MainActivity extends Activity
         bg.execute(() -> {
             final DirectTransferManager.RemoteListing listing = service.getTransferManager().fetchRemoteFiles(url, path);
             safeUi(() -> {
-                if (!url.equals(remotePeerUrl) || !path.equals(remoteBrowsePath)) return;
+                if (gen != filesRenderGen || !url.equals(remotePeerUrl) || !path.equals(remoteBrowsePath)) return;
+                filesListContainer.removeAllViews();
                 if (listing.error != null) { tvFilesEmpty.setText(listing.error); tvFilesEmpty.setVisibility(View.VISIBLE); return; }
                 tvFilesEmpty.setText(R.string.empty_folder);
                 tvFilesEmpty.setVisibility(listing.entries.isEmpty() ? View.VISIBLE : View.GONE);
@@ -1117,7 +1136,7 @@ public final class MainActivity extends Activity
                     } else {
                         PreviewSupport.Type pType = PreviewSupport.classify(e.name, e.mime);
                         boolean previewable = pType != PreviewSupport.Type.NONE;
-                        if (previewable) {
+                        if (previewable && pType != PreviewSupport.Type.VIDEO) {
                             ((TextView) row.findViewById(R.id.tvEntryMeta)).setText(
                                     UiMotion.formatBytes(e.size) + " · Tap to preview");
                         }
@@ -1218,104 +1237,153 @@ public final class MainActivity extends Activity
             View card = transferCardViews.get(t.id);
             if (card == null) {
                 card = inf.inflate(R.layout.item_transfer_card, transfersListContainer, false);
+                TransferCardHolder holder = new TransferCardHolder(card);
+                card.setTag(holder);
                 transferCardViews.put(t.id, card);
                 transfersListContainer.addView(card, Math.min(i, transfersListContainer.getChildCount()));
-                UiMotion.attachPressSpring(card.findViewById(R.id.btnTransferCopy));
-                UiMotion.attachPressSpring(card.findViewById(R.id.btnTransferOpen));
-                UiMotion.attachPressSpring(card.findViewById(R.id.btnTransferRetry));
-                UiMotion.attachPressSpring(card.findViewById(R.id.btnTransferCancel));
-                UiMotion.attachPressSpring(card.findViewById(R.id.btnAcceptOffer));
-                UiMotion.attachPressSpring(card.findViewById(R.id.btnDeclineOffer));
+                UiMotion.attachPressSpring(holder.copyBtn);
+                UiMotion.attachPressSpring(holder.openBtn);
+                UiMotion.attachPressSpring(holder.retryBtn);
+                UiMotion.attachPressSpring(holder.cancelBtn);
+                UiMotion.attachPressSpring(holder.acceptBtn);
+                UiMotion.attachPressSpring(holder.declineBtn);
             }
             bindTransferCard(card, t, mgr);
         }
     }
 
+    private static final class TransferCardHolder {
+        final ImageView dirIcon;
+        final TextView tvName;
+        final TextView tvStatus;
+        final ProgressBar pb;
+        final View approvalRow;
+        final Button acceptBtn;
+        final Button declineBtn;
+        final Button copyBtn;
+        final Button openBtn;
+        final Button retryBtn;
+        final Button cancelBtn;
+        int lastIconRes = 0;
+        DirectTransferManager.TransferItem.State lastState;
+        String lastTitle = "";
+        String lastStatus = "";
+
+        TransferCardHolder(View card) {
+            dirIcon = card.findViewById(R.id.ivTransferDir);
+            tvName = card.findViewById(R.id.tvTransferName);
+            tvStatus = card.findViewById(R.id.tvTransferStatus);
+            pb = card.findViewById(R.id.pbTransfer);
+            approvalRow = card.findViewById(R.id.rowApproval);
+            acceptBtn = card.findViewById(R.id.btnAcceptOffer);
+            declineBtn = card.findViewById(R.id.btnDeclineOffer);
+            copyBtn = card.findViewById(R.id.btnTransferCopy);
+            openBtn = card.findViewById(R.id.btnTransferOpen);
+            retryBtn = card.findViewById(R.id.btnTransferRetry);
+            cancelBtn = card.findViewById(R.id.btnTransferCancel);
+        }
+    }
+
     private void bindTransferCard(View card, final DirectTransferManager.TransferItem t, final DirectTransferManager mgr) {
-        ImageView dirIcon = card.findViewById(R.id.ivTransferDir);
-        if (t.state == DirectTransferManager.TransferItem.State.DONE) {
-            dirIcon.setImageResource(t.isTextTransfer ? R.drawable.ic_text : R.drawable.ic_check);
-        } else {
-            dirIcon.setImageResource(t.direction == DirectTransferManager.TransferItem.Direction.OUTGOING
-                    ? R.drawable.ic_upload : R.drawable.ic_download);
+        TransferCardHolder h = (TransferCardHolder) card.getTag();
+        if (h == null) {
+            h = new TransferCardHolder(card);
+            card.setTag(h);
         }
 
-        ((TextView) card.findViewById(R.id.tvTransferName)).setText(t.getDisplayTitle());
+        int iconRes;
+        if (t.state == DirectTransferManager.TransferItem.State.DONE) {
+            iconRes = t.isTextTransfer ? R.drawable.ic_text : R.drawable.ic_check;
+        } else {
+            iconRes = t.direction == DirectTransferManager.TransferItem.Direction.OUTGOING
+                    ? R.drawable.ic_upload : R.drawable.ic_download;
+        }
+        if (h.lastIconRes != iconRes) {
+            h.lastIconRes = iconRes;
+            h.dirIcon.setImageResource(iconRes);
+        }
 
-        StringBuilder sub = new StringBuilder();
+        String title = t.getDisplayTitle();
+        if (!title.equals(h.lastTitle)) {
+            h.lastTitle = title;
+            h.tvName.setText(title);
+        }
+
+        StringBuilder sub = new StringBuilder(64);
         sub.append(t.peerName);
         if (!t.isTextTransfer && t.totalBytes > 0L) sub.append(" · ").append(UiMotion.formatBytes(t.totalBytes));
         if (t.state == DirectTransferManager.TransferItem.State.TRANSFERRING && t.speedBps > 0L) {
             sub.append(" · ").append(UiMotion.formatSpeed(t.speedBps));
         }
         if (t.message != null && !t.message.isEmpty()) sub.append(" · ").append(t.message);
-        ((TextView) card.findViewById(R.id.tvTransferStatus)).setText(sub.toString());
+        String statusStr = sub.toString();
+        if (!statusStr.equals(h.lastStatus)) {
+            h.lastStatus = statusStr;
+            h.tvStatus.setText(statusStr);
+        }
 
-        ProgressBar pb = card.findViewById(R.id.pbTransfer);
         if (t.state == DirectTransferManager.TransferItem.State.TRANSFERRING) {
-            pb.setVisibility(View.VISIBLE);
-            pb.setIndeterminate(t.totalBytes <= 0L);
-            UiMotion.animateProgress(pb, t.getProgressThousand());
-        } else {
-            pb.setVisibility(View.GONE);
+            if (h.pb.getVisibility() != View.VISIBLE) h.pb.setVisibility(View.VISIBLE);
+            boolean indet = t.totalBytes <= 0L;
+            if (h.pb.isIndeterminate() != indet) h.pb.setIndeterminate(indet);
+            if (!indet) UiMotion.animateProgress(h.pb, t.getProgressThousand());
+        } else if (h.pb.getVisibility() != View.GONE) {
+            h.pb.setVisibility(View.GONE);
         }
 
-        View approvalRow = card.findViewById(R.id.rowApproval);
+        // Only rebind action buttons & visibility when transfer state changes
+        if (h.lastState == t.state) return;
+        h.lastState = t.state;
+
         if (t.state == DirectTransferManager.TransferItem.State.PENDING_APPROVAL) {
-            approvalRow.setVisibility(View.VISIBLE);
-            card.findViewById(R.id.btnAcceptOffer).setOnClickListener(v -> mgr.respondToOffer(t.id, true));
-            card.findViewById(R.id.btnDeclineOffer).setOnClickListener(v -> mgr.respondToOffer(t.id, false));
+            h.approvalRow.setVisibility(View.VISIBLE);
+            h.acceptBtn.setOnClickListener(v -> mgr.respondToOffer(t.id, true));
+            h.declineBtn.setOnClickListener(v -> mgr.respondToOffer(t.id, false));
         } else {
-            approvalRow.setVisibility(View.GONE);
+            h.approvalRow.setVisibility(View.GONE);
         }
 
-        Button copyBtn = card.findViewById(R.id.btnTransferCopy);
-        Button openBtn = card.findViewById(R.id.btnTransferOpen);
-        Button retryBtn = card.findViewById(R.id.btnTransferRetry);
-        Button cancelBtn = card.findViewById(R.id.btnTransferCancel);
-
-        // Text / Link message completed actions: Copy + Open Link (if URL)
         if (t.state == DirectTransferManager.TransferItem.State.DONE && t.isTextTransfer && t.receivedText != null) {
-            copyBtn.setVisibility(View.VISIBLE);
-            copyBtn.setOnClickListener(v -> {
+            h.copyBtn.setVisibility(View.VISIBLE);
+            h.copyBtn.setOnClickListener(v -> {
                 copyToClipboard("DirectDrop Message", t.receivedText);
                 toast(getString(R.string.text_copied));
             });
             String trimmed = t.receivedText.trim();
             boolean isUrl = trimmed.startsWith("http://") || trimmed.startsWith("https://");
             if (isUrl) {
-                openBtn.setVisibility(View.VISIBLE);
-                openBtn.setText(R.string.btn_open_link);
-                openBtn.setOnClickListener(v -> {
+                h.openBtn.setVisibility(View.VISIBLE);
+                h.openBtn.setText(R.string.btn_open_link);
+                h.openBtn.setOnClickListener(v -> {
                     try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(trimmed))); }
                     catch (Exception ignored) {}
                 });
             } else {
-                openBtn.setVisibility(View.GONE);
+                h.openBtn.setVisibility(View.GONE);
             }
         } else {
-            copyBtn.setVisibility(View.GONE);
+            h.copyBtn.setVisibility(View.GONE);
             if (t.state == DirectTransferManager.TransferItem.State.DONE && t.lastSavedUri != null) {
-                openBtn.setVisibility(View.VISIBLE);
-                openBtn.setText(R.string.btn_open);
-                openBtn.setOnClickListener(v -> openUriExternally(t.lastSavedUri, t.lastSavedName, t.lastSavedMime));
+                h.openBtn.setVisibility(View.VISIBLE);
+                h.openBtn.setText(R.string.btn_open);
+                h.openBtn.setOnClickListener(v -> openUriExternally(t.lastSavedUri, t.lastSavedName, t.lastSavedMime));
             } else {
-                openBtn.setVisibility(View.GONE);
+                h.openBtn.setVisibility(View.GONE);
             }
         }
 
         if (t.canRetry()) {
-            retryBtn.setVisibility(View.VISIBLE);
-            retryBtn.setOnClickListener(v -> mgr.retryTransfer(t.id));
+            h.retryBtn.setVisibility(View.VISIBLE);
+            h.retryBtn.setOnClickListener(v -> mgr.retryTransfer(t.id));
         } else {
-            retryBtn.setVisibility(View.GONE);
+            h.retryBtn.setVisibility(View.GONE);
         }
 
         if (t.state == DirectTransferManager.TransferItem.State.TRANSFERRING) {
-            cancelBtn.setVisibility(View.VISIBLE);
-            cancelBtn.setOnClickListener(v -> mgr.cancelTransfer(t.id, true));
+            h.cancelBtn.setVisibility(View.VISIBLE);
+            h.cancelBtn.setOnClickListener(v -> mgr.cancelTransfer(t.id, true));
         } else {
-            cancelBtn.setVisibility(View.GONE);
+            h.cancelBtn.setVisibility(View.GONE);
         }
     }
 

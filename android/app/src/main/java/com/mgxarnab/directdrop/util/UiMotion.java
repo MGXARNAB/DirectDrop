@@ -23,6 +23,7 @@ import android.view.animation.LinearInterpolator;
 import android.view.animation.OvershootInterpolator;
 import android.widget.ProgressBar;
 import java.util.Locale;
+import java.util.WeakHashMap;
 
 public final class UiMotion {
     // Material 3 Expressive Spring Tokens
@@ -131,16 +132,32 @@ public final class UiMotion {
         }
     }
 
+    private static final WeakHashMap<ProgressBar, ObjectAnimator> PROGRESS_ANIMS = new WeakHashMap<>();
+    private static final WeakHashMap<View, SpringAnim> TAB_SPRINGS = new WeakHashMap<>();
+    private static volatile long reducedMotionCachedAtMs = 0L;
+    private static volatile boolean reducedMotionCached = false;
+
     private UiMotion() {}
+
+    public static void invalidateMotionCache() {
+        reducedMotionCachedAtMs = 0L;
+    }
 
     public static boolean isReducedMotion(Context ctx) {
         if (ctx == null) return false;
-        if (!PrefsStore.isAnimationsEnabled(ctx)) return true;
-        try {
-            return Settings.Global.getFloat(ctx.getContentResolver(), Settings.Global.ANIMATOR_DURATION_SCALE, 1f) <= 0.01f;
-        } catch (Exception e) {
-            return false;
+        long now = System.currentTimeMillis();
+        if (now - reducedMotionCachedAtMs < 2000L) {
+            return reducedMotionCached;
         }
+        boolean rm = !PrefsStore.isAnimationsEnabled(ctx);
+        if (!rm) {
+            try {
+                rm = Settings.Global.getFloat(ctx.getContentResolver(), Settings.Global.ANIMATOR_DURATION_SCALE, 1f) <= 0.01f;
+            } catch (Exception ignored) {}
+        }
+        reducedMotionCached = rm;
+        reducedMotionCachedAtMs = now;
+        return rm;
     }
 
     /** Tactile M3 Expressive press spring (visibly responsive squish + bouncy rebound). */
@@ -160,6 +177,14 @@ public final class UiMotion {
             if (act == MotionEvent.ACTION_DOWN) scaleSpring.animateTo(0.94f, rm);
             else if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) scaleSpring.animateTo(1f, rm);
             return false;
+        });
+        view.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override public void onViewAttachedToWindow(View v) {}
+            @Override public void onViewDetachedFromWindow(View v) {
+                scaleSpring.stop();
+                v.setScaleX(1f);
+                v.setScaleY(1f);
+            }
         });
     }
 
@@ -312,6 +337,8 @@ public final class UiMotion {
 
     public static void animateTabEnter(View view, int direction) {
         if (view == null) return;
+        SpringAnim prev = TAB_SPRINGS.remove(view);
+        if (prev != null) prev.stop();
         if (isReducedMotion(view.getContext())) {
             view.setAlpha(1f); view.setTranslationX(0f);
             return;
@@ -321,7 +348,9 @@ public final class UiMotion {
         SpringAnim s = new SpringAnim(0f, STIFFNESS_SPATIAL_DEFAULT, DAMPING_SPATIAL_DEFAULT, 0.001f, (val, settled) -> {
             view.setAlpha(Math.max(0f, Math.min(1f, val)));
             view.setTranslationX(offsetPx * (1f - val));
+            if (settled) TAB_SPRINGS.remove(view);
         });
+        TAB_SPRINGS.put(view, s);
         s.animateTo(1f, false);
     }
 
@@ -337,18 +366,18 @@ public final class UiMotion {
     public static void animateProgress(ProgressBar pb, int targetThousand) {
         if (pb == null) return;
         int clamped = Math.max(0, Math.min(1000, targetThousand));
-        if (isReducedMotion(pb.getContext())) {
-            pb.setProgress(clamped);
-            return;
-        }
         int current = pb.getProgress();
-        if (Math.abs(clamped - current) < 5) {
+        if (clamped == current) return;
+        ObjectAnimator prev = PROGRESS_ANIMS.remove(pb);
+        if (prev != null) prev.cancel();
+        if (isReducedMotion(pb.getContext()) || Math.abs(clamped - current) < 5) {
             pb.setProgress(clamped);
             return;
         }
         ObjectAnimator anim = ObjectAnimator.ofInt(pb, "progress", current, clamped);
-        anim.setDuration(170L);
+        anim.setDuration(150L);
         anim.setInterpolator(new DecelerateInterpolator(1.6f));
+        PROGRESS_ANIMS.put(pb, anim);
         anim.start();
     }
 
@@ -388,7 +417,16 @@ public final class UiMotion {
         return String.format(Locale.US, v >= 100 ? "%.0f %s" : "%.1f %s", v, units[idx]);
     }
 
-    public static String formatSpeed(long bps) {
-        return bps <= 0L ? "" : (formatBytes(bps) + "/s");
+    public static String formatSpeed(long bytesPerSec) {
+        if (bytesPerSec <= 0L) return "";
+        double bits = bytesPerSec * 8.0;
+        if (bits < 1000.0) return String.format(Locale.US, "%.0f b/s", bits);
+        String[] units = new String[]{"Kb/s", "Mb/s", "Gb/s", "Tb/s"};
+        int idx = -1;
+        while (bits >= 1000.0 && idx < units.length - 1) {
+            bits /= 1000.0;
+            idx++;
+        }
+        return String.format(Locale.US, bits >= 100.0 ? "%.0f %s" : "%.1f %s", bits, units[idx]);
     }
 }
