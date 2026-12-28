@@ -1,4 +1,4 @@
-"""Zero-dependency pure-Python QR Code generator (Byte mode, EC Level L, Versions 1-6)."""
+"""Pure-Python QR Code encoder (Byte mode, EC Level L, Versions 1-6)."""
 
 from __future__ import annotations
 
@@ -81,7 +81,6 @@ def make_qr_matrix(text: str) -> List[List[bool]]:
     ver, data_cw, ec_per_block, align = spec
     size = 17 + 4 * ver
 
-    # Build bit stream
     bits: List[int] = []
     def _append_bits(val: int, length: int) -> None:
         for i in range(length - 1, -1, -1):
@@ -121,7 +120,6 @@ def make_qr_matrix(text: str) -> List[List[bool]]:
     else:
         final_cw = codewords + _rs_encode(codewords, ec_per_block)
 
-    # Create module matrix & function mask
     grid: List[List[Optional[bool]]] = [[None] * size for _ in range(size)]
     is_func = [[False] * size for _ in range(size)]
 
@@ -145,12 +143,10 @@ def make_qr_matrix(text: str) -> List[List[bool]]:
     _draw_finder(0, size - 7)
     _draw_finder(size - 7, 0)
 
-    # Timing patterns
     for i in range(8, size - 8):
         _set_func(6, i, i % 2 == 0)
         _set_func(i, 6, i % 2 == 0)
 
-    # Alignment patterns
     for r0 in align:
         for c0 in align:
             if is_func[r0][c0]:
@@ -160,7 +156,6 @@ def make_qr_matrix(text: str) -> List[List[bool]]:
                     dark = max(abs(dr), abs(dc)) != 1
                     _set_func(r0 + dr, c0 + dc, dark)
 
-    # Reserve format info & dark module
     for i in range(9):
         if i != 6:
             _set_func(8, i, False)
@@ -170,7 +165,6 @@ def make_qr_matrix(text: str) -> List[List[bool]]:
         _set_func(size - 1 - i, 8, False)
     _set_func(size - 8, 8, True)
 
-    # Place data bits
     all_bits: List[int] = []
     for cw in final_cw:
         for b in range(7, -1, -1):
@@ -194,7 +188,6 @@ def make_qr_matrix(text: str) -> List[List[bool]]:
         up = not up
         col -= 2
 
-    # Write format bits for mask 0
     fmt = _format_bits(0)
     for i in range(6):
         bit = bool((fmt >> i) & 1)

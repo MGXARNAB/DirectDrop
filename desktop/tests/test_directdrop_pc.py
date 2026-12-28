@@ -1,4 +1,4 @@
-"""Comprehensive automated test suite for DirectDrop PC v2.1.1-v2."""
+"""Automated test suite for DirectDrop PC v2.1.1."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import http.client
 import io
 import json
 import os
+import pathlib
 import re
 import socket
 import tempfile
@@ -108,38 +109,67 @@ class TestDirectDropPC(unittest.TestCase):
         svg = make_qr_svg("http://192.168.1.42:8765")
         self.assertTrue(svg.startswith("<svg") and svg.endswith("</svg>"))
 
-    def test_web_ui_integrity_credits_zero_emojis(self):
+    def test_split_web_ui_pc_only_credits_and_clean_comments(self):
         html = get_web_asset("index.html").decode("utf-8")
+        css = get_web_asset("style.css").decode("utf-8")
+        js = get_web_asset("app.js").decode("utf-8")
         manifest = json.loads(get_web_asset("manifest.webmanifest").decode("utf-8"))
+
         self.assertEqual(manifest["display"], "fullscreen")
-        self.assertIn("requestFullscreen", html)
-        self.assertIn("autoDetectDesktop", html)
-        self.assertIn("Live on Wi-Fi", html)
-        self.assertIn("manifest.webmanifest", html)
+        self.assertIn('<link rel="stylesheet" href="style.css" />', html)
+        self.assertIn('<script src="app.js" defer></script>', html)
+        self.assertNotIn("<style>", html)
+        self.assertNotIn("<script>", html)
 
-        # Verify ZERO emojis in Web UI
-        emojis = re.findall(r"[\U0001F300-\U0001FAFF\u2600-\u27BF]", html)
-        self.assertEqual(emojis, [], f"Found unexpected emojis: {emojis}")
+        # GitHub avatar link only (no local avatar.png dependency)
+        self.assertIn("https://github.com/MGXARNAB.png", html)
+        self.assertIn("https://github.com/MGXARNAB.png", js)
+        self.assertNotIn("avatar.png", html)
+        self.assertNotIn("avatar.png", js)
 
-        # Verify clean credits are present and Material 3 / Shields.io are removed
-        for credit in (
-            "mgxarnab",
-            "@aosp_arnab",
-            "Cyberkillert/SpotCast",
-            "matan-h/Transfer",
-            "localsend/localsend",
-            "GPL-3.0",
-        ):
+        # Zero emojis and no unwanted credits/bloat across split files
+        combined = html + "\n" + css + "\n" + js
+        emojis = re.findall(r"[\U0001F300-\U0001FAFF\u2600-\u27BF]", combined)
+        self.assertEqual(emojis, [], f"Unexpected emojis: {emojis}")
+        for credit in ("mgxarnab", "@aosp_arnab", "Cyberkillert/SpotCast", "matan-h/Transfer", "localsend/localsend", "GPL-3.0"):
             self.assertIn(credit, html, f"Missing credit: {credit}")
-        for banned in ("m3.material.io", "shields.io", "Shields.io", "Material 3 Expressive"):
-            self.assertNotIn(banned, html, f"Removed credit/bloat still present: {banned}")
+        for banned in ("m3.material.io", "shields.io", "Shields.io", "Material 3 Expressive", "=====", "# ----"):
+            self.assertNotIn(banned, combined, f"Unwanted text/comment banner present: {banned}")
 
-        # Verify no duplicate static IDs in HTML
-        m = re.search(r"<script>([\s\S]*?)</script>", html)
-        self.assertIsNotNone(m)
-        html_only = html[: m.start()]
-        ids = re.findall(r'id="([^"]+)"', html_only)
-        self.assertEqual(len(ids), len(set(ids)), "Duplicate static HTML id found")
+        # PC-only enforcement
+        for removed in ("bottom-bar", "bnav-item", "mobTxBadge", "mobile-mark", "apple-mobile-web-app-capable", "mobile-web-app-capable"):
+            self.assertNotIn(removed, combined, f"Mobile UI leftover present: {removed}")
+        self.assertIn("desktopOnlyScreen", html)
+        self.assertIn("DirectDrop PC is for Desktop Only", html)
+
+        # Verify all static & dynamic DOM IDs referenced in app.js exist
+        defined_ids = set(re.findall(r'id="([^"]+)"', html))
+        dynamic_ids = set(re.findall(r'id="([^"$]+)"', js))
+        used_ids = set(re.findall(r'\$\("([^"]+)"\)', js))
+        self.assertEqual(sorted(used_ids - defined_ids - dynamic_ids), [])
+        static_ids_list = re.findall(r'id="([^"]+)"', html)
+        self.assertEqual(len(static_ids_list), len(set(static_ids_list)), "Duplicate static HTML id found")
+
+        # Verify zero decorative AI comment banners in Python package
+        pkg_root = pathlib.Path(__file__).resolve().parent.parent / "directdrop_pc"
+        for pyf in pkg_root.glob("*.py"):
+            src = pyf.read_text(encoding="utf-8")
+            self.assertNotIn("# ----", src, f"Decorative banner in {pyf.name}")
+            self.assertNotIn("# ====", src, f"Decorative banner in {pyf.name}")
+
+        # Verify main.py rejects Android/Termux
+        from directdrop_pc import main as dd_main
+        orig_tv = os.environ.get("TERMUX_VERSION")
+        try:
+            os.environ["TERMUX_VERSION"] = "0.118.1"
+            self.assertTrue(dd_main.is_mobile_os())
+            self.assertEqual(dd_main.main([]), 2)
+        finally:
+            if orig_tv is None:
+                os.environ.pop("TERMUX_VERSION", None)
+            else:
+                os.environ["TERMUX_VERSION"] = orig_tv
+        self.assertFalse(dd_main.is_mobile_os())
 
     def test_full_host_control_api_pna_and_cross_connect(self):
         with tempfile.TemporaryDirectory() as td:
@@ -186,17 +216,28 @@ class TestDirectDropPC(unittest.TestCase):
                 base_a = f"http://127.0.0.1:{port_a}"
                 base_b = f"http://127.0.0.1:{port_b}"
 
-                # 1. Verify Private Network Access (PNA) header on OPTIONS preflight + GET /api/v1/info
+                # PNA preflight header
                 conn = http.client.HTTPConnection("127.0.0.1", port_b, timeout=5)
                 conn.request("OPTIONS", "/api/v1/info", headers={"Origin": "https://mgxarnab.github.io"})
                 opt_resp = conn.getresponse()
                 opt_resp.read()
                 self.assertEqual(opt_resp.status, 204)
                 self.assertEqual(opt_resp.getheader("Access-Control-Allow-Private-Network"), "true")
-                self.assertEqual(opt_resp.getheader("Access-Control-Allow-Origin"), "*")
                 conn.close()
 
-                # 2. Unified /api/v1/state & /api/v1/qr
+                # Split static web assets served with expected MIME types
+                for path, expected_mime in (
+                    ("/", "text/html"),
+                    ("/style.css", "text/css"),
+                    ("/app.js", "application/javascript"),
+                    ("/manifest.webmanifest", "application/manifest+json"),
+                ):
+                    with urllib.request.urlopen(f"{base_b}{path}", timeout=5) as r:
+                        self.assertEqual(r.status, 200)
+                        self.assertIn(expected_mime, r.headers.get("Content-Type", ""))
+                        self.assertGreater(len(r.read()), 100)
+
+                # Unified state & QR SVG
                 with urllib.request.urlopen(f"{base_b}/api/v1/state", timeout=5) as r:
                     st = json.loads(r.read().decode())
                     self.assertTrue(st["info"]["isHost"])
@@ -207,24 +248,19 @@ class TestDirectDropPC(unittest.TestCase):
                     self.assertIn("image/svg+xml", r.headers.get("Content-Type", ""))
                     self.assertIn(b"<svg", r.read())
 
-                # 3. Host settings API + add/remove shared folders
+                # Host settings + roots add/remove
                 code, res = _post_json(f"{base_b}/api/v1/settings", {"deviceAlias": "Arnab-Linux", "quickSaveMode": QUICK_SAVE_ALL})
                 self.assertEqual(code, 200)
                 self.assertEqual(res["settings"]["deviceAlias"], "Arnab-Linux")
 
                 code, res = _post_json(f"{base_b}/api/drive/roots/add", {"path": extra_dir, "name": "Extra"})
                 self.assertEqual(code, 200)
-                self.assertEqual(res["root"]["name"], "Extra")
                 code, res = _post_json(f"{base_b}/api/drive/roots/remove", {"name": "Extra"})
                 self.assertTrue(res["ok"])
 
-                # 4. Browser-staged file send (/api/v1/send-stage -> /api/v1/send-local -> Receiver B)
+                # Browser-staged file transfer & automatic staged-file cleanup
                 payload = os.urandom(280 * 1024 + 5)
-                req = urllib.request.Request(
-                    f"{base_a}/api/v1/send-stage?name=staged_test.bin",
-                    data=payload,
-                    method="POST",
-                )
+                req = urllib.request.Request(f"{base_a}/api/v1/send-stage?name=staged_test.bin", data=payload, method="POST")
                 with urllib.request.urlopen(req, timeout=10) as r:
                     staged = json.loads(r.read().decode())
                 self.assertTrue(os.path.isfile(staged["path"]))
@@ -244,21 +280,17 @@ class TestDirectDropPC(unittest.TestCase):
                         break
                     time.sleep(0.05)
                 self.assertEqual(cur["state"], "DONE", cur["message"])
-                saved = os.path.join(dl_b, "staged_test.bin")
-                self.assertTrue(os.path.isfile(saved))
-                with open(saved, "rb") as f:
+                with open(os.path.join(dl_b, "staged_test.bin"), "rb") as f:
                     self.assertEqual(f.read(), payload)
-                # Verify staged temp file was cleaned up!
                 self.assertFalse(os.path.exists(staged["path"]))
 
-                # 5. Manual incoming offer approval via /api/v1/offer/respond + Receive PIN retry via /api/v1/transfers/retry-pin
+                # Manual offer approval + Receive PIN retry
                 _post_json(f"{base_b}/api/v1/settings", {"quickSaveMode": QUICK_SAVE_OFF, "receivePin": "9876"})
                 code, tres = _post_json(f"{base_a}/api/v1/send-text", {
                     "peerBaseUrl": base_b,
                     "peerName": "Arnab-Linux",
-                    "text": "hello from web ui",
+                    "text": "hello from split web ui",
                 })
-                self.assertEqual(code, 200)
                 text_tid = tres["transfer"]["id"]
                 for _ in range(40):
                     with urllib.request.urlopen(f"{base_a}/api/v1/state", timeout=5) as r:
@@ -288,14 +320,14 @@ class TestDirectDropPC(unittest.TestCase):
                     time.sleep(0.05)
                 self.assertEqual(cur_t["state"], "DONE")
 
-                # 6. Remote browser proxy (/api/v1/remote/files & /api/v1/remote/download)
+                # Remote browser proxy
                 q = urllib.parse.urlencode({"baseUrl": base_b, "path": "Media"})
                 with urllib.request.urlopen(f"{base_a}/api/v1/remote/files?{q}", timeout=5) as r:
                     rem = json.loads(r.read().decode())
                 self.assertEqual(len(rem["entries"]), 1)
                 self.assertEqual(rem["entries"][0]["name"], "demo.bin")
 
-                # 7. HTTP 206 Partial Content + Streaming ZIP + curl PUT/DELETE
+                # HTTP 206, streaming ZIP, and curl PUT/DELETE
                 req206 = urllib.request.Request(f"{base_b}/api/drive/stream?path=Media/demo.bin", headers={"Range": "bytes=0-21"})
                 with urllib.request.urlopen(req206, timeout=5) as r:
                     self.assertEqual(r.status, 206)

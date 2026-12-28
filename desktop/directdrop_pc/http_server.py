@@ -1,4 +1,4 @@
-"""Threaded HTTP/1.1 server: Android-compatible dd-e2e-v1 + /api/drive/* + HTTP 206 + Host Control API + PNA Auto-Detect."""
+"""HTTP/1.1 LAN server for dd-e2e-v1 transfers, shared folders, and the desktop Web UI."""
 
 from __future__ import annotations
 
@@ -321,7 +321,7 @@ class DirectDropHttpServer:
                 return False
 
             def _check_access(self, path: str) -> bool:
-                if self._is_host() or path.startswith("/api/v1/") or path in ("/", "/manifest.webmanifest"):
+                if self._is_host() or path.startswith("/api/v1/") or path in ("/", "/style.css", "/app.js", "/manifest.webmanifest"):
                     return True
                 allowed, state = ctx.access.check_and_touch(self._remote_ip(), self.headers.get("User-Agent") or "")
                 if not allowed:
@@ -433,11 +433,21 @@ class DirectDropHttpServer:
                     })
                     return
 
-                if path == "/manifest.webmanifest":
-                    raw = get_web_asset("manifest.webmanifest")
+                static_assets = {
+                    "/style.css": ("style.css", "text/css; charset=utf-8"),
+                    "/app.js": ("app.js", "application/javascript; charset=utf-8"),
+                    "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json; charset=utf-8"),
+                }
+                if path in static_assets:
+                    fname, ctype = static_assets[path]
+                    raw = get_web_asset(fname)
+                    if not raw:
+                        self._send_json(404, {"error": "not-found", "message": f"{fname} not found"})
+                        return
                     self.send_response(200)
                     self._add_cors()
-                    self.send_header("Content-Type", "application/manifest+json; charset=utf-8")
+                    self.send_header("Content-Type", ctype)
+                    self.send_header("Cache-Control", "no-cache")
                     self.send_header("Content-Length", str(len(raw)))
                     self.end_headers()
                     if not head_only:
@@ -616,7 +626,7 @@ class DirectDropHttpServer:
                     self._send_json(200, {"ok": True})
                     return
 
-                # ---- Host-Only Control API ----
+                # Loopback-only host control endpoints
                 if path == "/api/v1/scan":
                     if not self._require_host():
                         return
@@ -836,7 +846,7 @@ class DirectDropHttpServer:
                     self._send_json(200, {"ok": ok})
                     return
 
-                # ---- Shared Folders POST API ----
+                # Shared folders POST endpoints
                 if path == "/api/drive/upload":
                     if not self._require_drive_auth():
                         return

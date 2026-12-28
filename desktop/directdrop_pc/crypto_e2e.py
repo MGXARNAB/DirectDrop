@@ -40,7 +40,7 @@ EOF_SEQ = 0xFFFFFFFF
 # X.509 SPKI DER prefix for uncompressed secp256r1 public key (26 bytes + 65-byte 0x04||X||Y = 91 bytes)
 _P256_SPKI_PREFIX = bytes.fromhex("3059301306072a8648ce3d020106082a8648ce3d030107034200")
 
-# NIST P-256 curve parameters for zero-dependency pure-Python ECDH
+# secp256r1 curve parameters
 _P256_P = 0xFFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFF
 _P256_A = (_P256_P - 3)
 _P256_B = 0x5AC635D8AA3A93E7B3EBBD55769886BC651D06B0CC53B0F63BCE3C3E27D2604B
@@ -56,7 +56,7 @@ except Exception:
     _HAS_CRYPTOGRAPHY = False
 
 
-# ---- OpenSSL libcrypto ctypes fallback for fast AES-256-GCM with zero pip deps ----
+# Fallback to system OpenSSL libcrypto when cryptography is not installed
 def _load_libcrypto():
     candidates = []
     if sys.platform == "win32":
@@ -190,7 +190,7 @@ def aes_gcm_decrypt(key: bytes, iv: bytes, ct_and_tag: bytes, aad: bytes) -> byt
     return _openssl_aes_gcm_decrypt(key, iv, ct_and_tag, aad)
 
 
-# ---- Pure-Python NIST P-256 (secp256r1) ECDH (zero dependencies, ~1ms per handshake) ----
+# Pure-Python secp256r1 ECDH
 def _point_add(p1: Optional[Tuple[int, int]], p2: Optional[Tuple[int, int]]) -> Optional[Tuple[int, int]]:
     if p1 is None:
         return p2

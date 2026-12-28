@@ -1,4 +1,4 @@
-"""Loader for embedded Web UI (index.html & manifest.webmanifest)."""
+"""Static web asset loader for web/ (index.html, style.css, app.js, manifest.webmanifest)."""
 
 from __future__ import annotations
 

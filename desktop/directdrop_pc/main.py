@@ -66,7 +66,23 @@ def parse_args(argv=None):
     return p.parse_args(argv)
 
 
+def is_mobile_os() -> bool:
+    """Return True when invoked on Android / Termux rather than a desktop OS."""
+    if hasattr(sys, "getandroidapilevel"):
+        return True
+    if os.environ.get("TERMUX_VERSION") or os.environ.get("ANDROID_ROOT") or os.environ.get("ANDROID_DATA"):
+        return True
+    return os.path.isdir("/data/data/com.termux")
+
+
 def main(argv=None) -> int:
+    if is_mobile_os():
+        print(
+            "DirectDrop PC is only for desktop operating systems (Linux, Windows, macOS).\n"
+            "On mobile devices, use the native Android app: https://github.com/MGXARNAB/DirectDrop/releases/latest",
+            file=sys.stderr,
+        )
+        return 2
     args = parse_args(argv)
     config = ConfigStore()
     if args.port:

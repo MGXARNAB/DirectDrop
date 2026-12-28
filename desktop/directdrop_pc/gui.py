@@ -258,7 +258,7 @@ class DirectDropDesktopApp:
         self.root.geometry("980x680")
         self.root.minsize(780, 560)
 
-        # Bind callbacks safely through the thread-safe UI queue
+        # Marshal background thread callbacks onto the Tk main loop via _ui_queue
         self.discovery.on_devices_changed = lambda: self._ui_queue.put(("devices", None))
         self.transfers.on_transfers_updated = lambda: self._ui_queue.put(("transfers", None))
         self.transfers.on_incoming_offer = lambda offer: self._ui_queue.put(("offer", offer))
@@ -268,7 +268,6 @@ class DirectDropDesktopApp:
         self._build_ui()
         self._apply_theme()
 
-        # Fullscreen hotkeys (F11 toggles zero-edge fullscreen, Esc exits)
         self.root.bind("<F11>", lambda e: self.toggle_fullscreen())
         self.root.bind("<Escape>", lambda e: self.set_fullscreen(False) if self._is_fullscreen else None)
         if self._is_fullscreen:
@@ -286,7 +285,6 @@ class DirectDropDesktopApp:
         self.main_wrap = tk.Frame(self.root, padx=18, pady=14)
         self.main_wrap.pack(fill="both", expand=True)
 
-        # ---- Top Header Card ----
         self.header = tk.Frame(self.main_wrap, padx=16, pady=12, highlightthickness=1)
         self.header.pack(fill="x", pady=(0, 12))
 
@@ -318,7 +316,6 @@ class DirectDropDesktopApp:
         self.btn_dev = tk.Button(right, text="Developer", relief="flat", padx=10, pady=6, cursor="hand2", command=self._open_developer)
         self.btn_dev.pack(side="left", padx=(4, 0))
 
-        # ---- Navigation Bar ----
         self.nav_bar = tk.Frame(self.main_wrap)
         self.nav_bar.pack(fill="x", pady=(0, 10))
         self.nav_btns: Dict[str, tk.Button] = {}
@@ -334,7 +331,6 @@ class DirectDropDesktopApp:
         self.btn_theme = tk.Button(self.nav_bar, text="◐ Theme", relief="flat", padx=12, pady=7, cursor="hand2", command=self._toggle_theme)
         self.btn_theme.pack(side="right")
 
-        # ---- Content Container ----
         self.content = tk.Frame(self.main_wrap)
         self.content.pack(fill="both", expand=True)
 
@@ -349,7 +345,6 @@ class DirectDropDesktopApp:
         self._switch_tab("share")
 
     def _build_share_tab(self, parent: tk.Frame) -> None:
-        # LAN Banner
         self.lan_card = tk.Frame(parent, padx=14, pady=12, highlightthickness=1)
         self.lan_card.pack(fill="x", pady=(0, 12))
         self.lbl_lan = tk.Label(self.lan_card, text="LAN Address: detecting…", font=("Consolas", 11, "bold"))
@@ -358,7 +353,6 @@ class DirectDropDesktopApp:
         tk.Button(self.lan_card, text="Scan Subnet", relief="flat", padx=12, pady=5, cursor="hand2", command=self._scan_subnet).pack(side="right", padx=(6, 0))
         tk.Button(self.lan_card, text="Manual IP Send", relief="flat", padx=12, pady=5, cursor="hand2", command=self._manual_send_dialog).pack(side="right")
 
-        # Devices List Card
         self.dev_card = tk.Frame(parent, padx=14, pady=12, highlightthickness=1)
         self.dev_card.pack(fill="both", expand=True)
         top = tk.Frame(self.dev_card)
@@ -452,7 +446,6 @@ class DirectDropDesktopApp:
         self.config.theme = "dark" if self.config.theme == "light" else "light"
         self._apply_theme()
 
-    # ---- Fullscreen / Zero-Edge Window Control ----
     def set_fullscreen(self, enabled: bool) -> None:
         self._is_fullscreen = bool(enabled)
         self.config.fullscreen = self._is_fullscreen
@@ -465,7 +458,6 @@ class DirectDropDesktopApp:
     def toggle_fullscreen(self) -> None:
         self.set_fullscreen(not self._is_fullscreen)
 
-    # ---- Lifecycle & Polling ----
     def _start_services(self) -> None:
         try:
             self.server.start()
@@ -524,7 +516,6 @@ class DirectDropDesktopApp:
             pass
         self.root.after(60, self._drain_queue)
 
-    # ---- Rendering Lists ----
     def _render_devices(self) -> None:
         for w in self.dev_list_frame.winfo_children():
             w.destroy()
@@ -609,7 +600,6 @@ class DirectDropDesktopApp:
                 tk.Button(act, text="Open File", relief="flat", bg=self._c("primary_cont"), fg=self._c("on_primary_cont"), padx=10, pady=3,
                           command=lambda p=t.last_saved_path: open_path_in_os(p)).pack(side="right", padx=(6, 0))
 
-    # ---- Actions ----
     def _copy_text(self, text: str) -> None:
         self.root.clipboard_clear()
         self.root.clipboard_append(text)
@@ -668,7 +658,6 @@ class DirectDropDesktopApp:
             addr = f"{addr}:{self.server.port}"
         self._send_files_to(addr, addr)
 
-    # ---- Dialogs ----
     def _show_qr_dialog(self) -> None:
         url = f"http://{self._lan_ip or '127.0.0.1'}:{self.server.port}"
         win = tk.Toplevel(self.root)

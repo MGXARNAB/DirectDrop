@@ -247,12 +247,17 @@ class DirectTransferManager:
 
     def clear_completed(self) -> None:
         with self._lock:
-            keep = {k: v for k, v in self._transfers.items() if v.state in ("PENDING_APPROVAL", "TRANSFERRING")}
+            keep = {}
+            for k, v in self._transfers.items():
+                if v.state in ("PENDING_APPROVAL", "TRANSFERRING"):
+                    keep[k] = v
+                else:
+                    v.cleanup_staged()
             self._transfers = keep
         self._persist_history()
         self._notify_updated()
 
-    # ==================== INCOMING OFFER FLOW ====================
+    # Incoming offer handling
     def create_incoming_batch_offer(
         self,
         sender_name: str,
@@ -451,7 +456,7 @@ class DirectTransferManager:
                 daemon=True,
             ).start()
 
-    # ==================== OUTGOING ENCRYPTED SEND ====================
+    # Outgoing dd-e2e-v1 transfers
     def send_files_to_peer(self, raw_base_url: str, peer_label: str, file_paths: List[str], pin: str = "", cleanup_paths: Optional[List[str]] = None) -> Optional[TransferItem]:
         specs: List[FileSpec] = []
         for p in file_paths:
@@ -595,6 +600,7 @@ class DirectTransferManager:
                 if st == "declined":
                     item.state = "DECLINED"
                     item.message = f"Declined by {item.peer_name}"
+                    item.cleanup_staged()
                     self._notify_updated()
                     return
                 if st == "canceled":
@@ -714,7 +720,7 @@ class DirectTransferManager:
             except Exception:
                 pass
 
-    # ==================== REMOTE SHARED FOLDER BROWSE & DOWNLOAD ====================
+    # Remote shared folder client
     def fetch_remote_files(self, raw_base_url: str, vpath: str = "", password: str = "") -> RemoteListing:
         base_url = normalize_base_url(raw_base_url)
         url = f"{base_url}/api/drive/files"
@@ -826,7 +832,6 @@ class DirectTransferManager:
         threading.Thread(target=_worker, daemon=True).start()
         return item
 
-    # ---- HTTP client helpers ----
     @staticmethod
     def _post_json(url: str, payload: dict, timeout: float = 10.0) -> Tuple[int, str]:
         data = json.dumps(payload).encode("utf-8")

@@ -1,4 +1,4 @@
-"""DirectDrop PC — Native Cross-Platform LAN File Sharing & Media Streaming."""
+"""DirectDrop PC package constants."""
 
 APP_NAME = "DirectDrop"
 APP_VERSION = "2.1.1"
