@@ -3,30 +3,29 @@
 <h1>DirectDrop</h1>
 
 <p>
-  <strong>Fast, lightweight local network (Wi-Fi / hotspot) file sharing and media streaming between your PC and phone.</strong><br/>
-  Zero cloud uploads. Zero external dependencies. 100% free and open source.
+  <strong>Fast, ultra-lightweight local network (Wi-Fi / hotspot) file sharing and media streaming between Android, Linux, Windows, and any browser.</strong><br/>
+  Zero cloud uploads. Zero external dependencies. Free and open source.
 </p>
 
 <p>
   <a href="https://github.com/MGXARNAB/DirectDrop/releases/latest">
-    <img src="https://img.shields.io/badge/Android%20App-v2.1.1%20Released-3DDC84?style=for-the-badge&logo=android&logoColor=black" alt="Android App v2.1.1 Released" />
+    <img src="https://img.shields.io/badge/Release-v2.1.1-3DDC84?style=for-the-badge&logo=github&logoColor=black" alt="Release v2.1.1" />
   </a>
   <a href="https://mgxarnab.github.io/DirectDrop/">
-    <img src="https://img.shields.io/badge/Launch%20Web%20UI-Local%20Version%20Only-1976D2?style=for-the-badge&logo=githubpages&logoColor=white" alt="Launch Web UI (Local Version Only)" />
+    <img src="https://img.shields.io/badge/Launch%20Web%20UI-Fullscreen%20Hub-1976D2?style=for-the-badge&logo=githubpages&logoColor=white" alt="Launch Web UI Fullscreen Hub" />
   </a>
   <a href="LICENSE">
     <img src="https://img.shields.io/badge/License-GPL--3.0-2E7D32?style=for-the-badge&logo=gnu&logoColor=white" alt="License: GPL-3.0" />
   </a>
-  <a href="desktop/directdrop_lan.py">
+  <a href="desktop/run.py">
     <img src="https://img.shields.io/badge/Python-3.8%2B-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python 3.8+" />
   </a>
 </p>
 
 <p>
-  <img src="https://img.shields.io/badge/Android-Native%20App-3DDC84?style=flat-square&logo=android&logoColor=black" alt="Android Native App" />
-  <img src="https://img.shields.io/badge/PC%20Native%20App-Coming%20Soon-F57C00?style=flat-square" alt="PC Native App Coming Soon" />
-  <img src="https://img.shields.io/badge/Linux-FCC624?style=flat-square&logo=linux&logoColor=black" alt="Linux" />
-  <img src="https://img.shields.io/badge/Windows-0078D6?style=flat-square&logo=windows&logoColor=white" alt="Windows" />
+  <img src="https://img.shields.io/badge/Android-Native%20App%20(~346%20KB)-3DDC84?style=flat-square&logo=android&logoColor=black" alt="Android Native App" />
+  <img src="https://img.shields.io/badge/Linux-Web%20UI%20%2B%20Python%20Server-FCC624?style=flat-square&logo=linux&logoColor=black" alt="Linux Web UI and Python Server" />
+  <img src="https://img.shields.io/badge/Windows-Web%20UI%20%2B%20Python%20Server-0078D6?style=flat-square&logo=windows&logoColor=white" alt="Windows Web UI and Python Server" />
   <img src="https://img.shields.io/badge/Mode-Local%20LAN%20Only-6A1B9A?style=flat-square" alt="Local LAN Only" />
 </p>
 
@@ -34,72 +33,85 @@
 
 <hr />
 
-<h2>Native Apps &amp; Cross-Platform Connect</h2>
+<h2>Platforms &amp; Cross-Platform Connect</h2>
 
 <ul>
-  <li><strong>Native Android App (Launched — v2.1.1):</strong> Now available in <a href="https://github.com/MGXARNAB/DirectDrop/releases/latest">GitHub Releases</a>. Built in pure Java and the Android SDK with <strong>zero external runtime dependencies</strong>, keeping the app ultra-lightweight (~330 KB signed release APK), fast to launch, and easy on RAM and battery.</li>
-  <li><strong>Native PC App (Coming Soon):</strong> A dedicated native desktop client for Linux and Windows is currently in development.</li>
-  <li><strong>Seamless Cross-Platform Connect:</strong> Designed so the <strong>native Android app</strong>, upcoming <strong>native PC app</strong>, and the <strong>Web UI</strong> all discover and connect to each other over the same local Wi-Fi or hotspot—no account, no cables, and no vendor lock-in.</li>
+  <li><strong>Android App (v2.1.1 — Launched):</strong> Native Android app written in pure Java + Android SDK with no external runtime dependencies (~346 KB signed release APK), Material 3 Expressive UI, and dynamic theming.</li>
+  <li><strong>PC Web UI &amp; Local Server (v2.1.1 — Launched):</strong> A lightweight Python 3.8+ standard-library LAN server paired with the <strong>fullscreen Web UI</strong> (not a compiled native desktop app), plus an optional Tkinter control window for managing shared folders and transfers. Works on Linux, Windows, and macOS with no <code>pip install</code> required.</li>
+  <li><strong>Fullscreen Web UI &amp; GitHub Pages Hub:</strong> Built-in edge-to-edge <strong>Fullscreen Mode</strong> (no browser edges via <code>⛶ Fullscreen</code> / <code>F11</code>) that works on your local LAN server and on <a href="https://mgxarnab.github.io/DirectDrop/">GitHub Pages</a> as an installable fullscreen PWA.</li>
+  <li><strong>Cross-Connect:</strong> The Android app, PC Web UI / local server, and <code>curl</code> CLI all speak the same local network protocol—discover devices over Wi-Fi/hotspot and transfer files, text, or stream media across devices.</li>
 </ul>
 
-<h2>Why Local-Only? (No Internet P2P)</h2>
+<h2>How to Run (Easy Guide)</h2>
 
-<p>
-  Reliable peer-to-peer (P2P) file sharing across different networks (like mobile data to Wi-Fi) requires <strong>TURN relay servers</strong> to bypass strict carrier firewalls and CGNAT. Good TURN servers cost money to run and scale.
-</p>
+<h3>1. Android (Native App)</h3>
 
-<p>
-  I don't have the money to buy TURN servers right now, and I don't expect donations yet because everyone wants to use free stuff. Instead of shipping a broken internet mode or paying out of pocket, DirectDrop is kept <strong>100% free, lightweight, and local-only</strong> — running at full Wi-Fi/Ethernet speed on your own devices.
-</p>
+<ol>
+  <li>Download <code>DirectDrop-v2.1.1.apk</code> from <a href="https://github.com/MGXARNAB/DirectDrop/releases/latest">GitHub Releases</a>.</li>
+  <li>Tap the APK to install (if you have an older debug build installed, uninstall it first).</li>
+  <li>Open DirectDrop while connected to Wi-Fi or a mobile hotspot—your phone goes <strong>Live on Wi-Fi</strong>.</li>
+</ol>
 
-<h2>Features</h2>
+<h3>2. Linux / macOS (PC Web UI + Local Server)</h3>
 
-<ul>
-  <li><strong>Ultra-Lightweight Architecture:</strong> No bloated frameworks or third-party SDKs—pure Java + Android SDK on mobile, single-file Python 3 standard-library server (<code>desktop/directdrop_lan.py</code>) on desktop, and plain HTML/CSS/JS for the Web UI.</li>
-  <li><strong>Live Device Discovery:</strong> Devices open on the same Wi-Fi appear automatically with customizable names and 1-tap connect invites.</li>
-  <li><strong>Shared Folders &amp; Media Streaming:</strong> Share multiple local directories with breadcrumb browsing, recursive search, type filters, folder QR codes, and inline video/audio/image streaming with HTTP 206 byte-range seeking.</li>
-  <li><strong>On-the-Fly Streaming ZIP:</strong> Download entire folders or multi-selected files as chunked streaming ZIP archives with zero temp files.</li>
-  <li><strong>Uploads, Clipboard Paste &amp; <code>curl</code> CLI:</strong> Drag-and-drop file/folder uploads, 1-tap clipboard text saving, plus direct <code>curl</code> listing, <code>PUT</code> uploads, downloads, and deletes.</li>
-  <li><strong>Full LAN Speed:</strong> Direct HTTP streaming over local Wi-Fi or hotspot with no bandwidth caps or file size limits.</li>
-  <li><strong>Easy Pairing &amp; Security:</strong> 6-digit room code, auto-rotating QR code (every 30s), optional room passphrase, host-only IP Allow/Block controls, drive password protection, read-only mode, and optional local TLS (<code>--tls</code>).</li>
-</ul>
+<p>Make sure Python 3.8+ is installed, then clone or download the repository:</p>
 
-<h2>Quick Start</h2>
+<pre><code>git clone https://github.com/MGXARNAB/DirectDrop.git
+cd DirectDrop
+chmod +x desktop/launch-linux.sh
+./desktop/launch-linux.sh --web-app</code></pre>
+
+<p><em>This starts the local server and opens the fullscreen Web UI in a chromeless browser window. Omit <code>--web-app</code> to open the optional Python/Tkinter control window instead (on Debian / Ubuntu / Linux Mint, install <code>sudo apt install python3-tk</code> if Tkinter is missing).</em></p>
+
+<h3>3. Windows 10 / 11 (PC Web UI + Local Server)</h3>
+
+<ol>
+  <li>Install <a href="https://www.python.org/downloads/">Python 3.8+</a> (check <strong>Add Python to PATH</strong> during setup).</li>
+  <li>Download and extract the repo (or <code>DirectDrop-PC-v2.1.1.zip</code> from Releases).</li>
+  <li>Run <code>python desktop\run.py --web-app</code> in Command Prompt / PowerShell for the fullscreen Web UI (or double-click <code>desktop\launch-windows.bat</code> for the Tkinter control window).</li>
+</ol>
+
+<h3>4. All PC Modes</h3>
 
 <table>
   <thead>
     <tr>
-      <th>Platform</th>
-      <th>How to Run</th>
+      <th>Mode</th>
+      <th>Command</th>
+      <th>What It Does</th>
     </tr>
   </thead>
   <tbody>
     <tr>
-      <td><strong>Android (Native App)</strong></td>
-      <td>Download and install <code>DirectDrop-v2.1.1.apk</code> from <a href="https://github.com/MGXARNAB/DirectDrop/releases/latest">GitHub Releases</a></td>
+      <td><strong>Fullscreen Web UI</strong></td>
+      <td><code>python3 desktop/run.py --web-app</code></td>
+      <td>Starts the local server and opens the Web UI in a zero-edge fullscreen browser app window.</td>
     </tr>
     <tr>
-      <td><strong>Linux / macOS (Web UI)</strong></td>
-      <td><code>./desktop/launch-linux.sh</code> or <code>python3 desktop/directdrop_lan.py --share ~/Downloads</code></td>
+      <td><strong>Headless LAN Server</strong></td>
+      <td><code>python3 desktop/run.py --headless --share ~/Downloads</code></td>
+      <td>Runs discovery + file sharing in the terminal with no window; open <code>http://&lt;lan-ip&gt;:8765</code> in any browser (also works in <strong>Android Termux</strong>).</td>
     </tr>
     <tr>
-      <td><strong>Windows (Web UI)</strong></td>
-      <td>Double-click <code>desktop\launch-windows.bat</code> or run <code>python desktop\directdrop_lan.py --share C:\Users\You\Downloads</code></td>
+      <td><strong>Tkinter Control Window</strong></td>
+      <td><code>python3 desktop/run.py</code> <em>(or add <code>--fullscreen</code>)</em></td>
+      <td>Opens the optional Python/Tkinter window for managing transfers, shared folders, and QR codes (<code>F11</code> toggles fullscreen, <code>Esc</code> exits).</td>
     </tr>
     <tr>
-      <td><strong>Android (Termux)</strong></td>
-      <td><code>pkg install python &amp;&amp; python desktop/directdrop_lan.py --no-browser --share ~/storage/downloads</code></td>
+      <td><strong>GitHub Pages Hub</strong></td>
+      <td>Open <a href="https://mgxarnab.github.io/DirectDrop/">mgxarnab.github.io/DirectDrop</a></td>
+      <td>Enter your PC/phone LAN address (<code>http://&lt;lan-ip&gt;:8765</code>) and hit <code>⛶ Fullscreen</code> for an app-like view.</td>
     </tr>
   </tbody>
 </table>
 
 <p>
-  Open the printed <code>http://&lt;your-lan-ip&gt;:8765</code> address (or scan the QR code) on any other device connected to the same Wi-Fi or hotspot.
+  <strong>Connecting from another device:</strong> Keep both devices on the same Wi-Fi or hotspot. Open the printed <code>http://&lt;your-lan-ip&gt;:8765</code> address in any browser, or let the Android app and PC server discover each other over LAN (with <strong>Scan Subnet</strong> / <strong>QR Code</strong> as fallbacks).
 </p>
 
-<h2>Optional Flags</h2>
+<h2>Optional CLI Flags (<code>desktop/run.py</code>)</h2>
 
-<pre><code>python3 desktop/directdrop_lan.py --port 8765 --share ~/Downloads --drive-password secret --ip-approve --tls --no-browser</code></pre>
+<pre><code>python3 desktop/run.py --web-app --port 8765 --share ~/Downloads --drive-password secret --pin 2468 --ip-approve</code></pre>
 
 <table>
   <thead>
@@ -110,72 +122,112 @@
   </thead>
   <tbody>
     <tr>
+      <td><code>--web-app</code></td>
+      <td>Start the server and open the Web UI in a chromeless fullscreen browser window.</td>
+    </tr>
+    <tr>
+      <td><code>--headless</code></td>
+      <td>Run the server and LAN discovery in the terminal without opening any window.</td>
+    </tr>
+    <tr>
+      <td><code>--fullscreen</code></td>
+      <td>Open the optional Tkinter control window directly in edge-to-edge fullscreen mode.</td>
+    </tr>
+    <tr>
       <td><code>--port &lt;number&gt;</code></td>
-      <td>Run on a custom port (default: <code>8765</code>).</td>
+      <td>Run the HTTP server on a custom port (default: <code>8765</code>).</td>
     </tr>
     <tr>
       <td><code>--share &lt;dir&gt;</code></td>
-      <td>Share a local directory in the LAN Files tab (can be passed multiple times).</td>
+      <td>Share a local directory in Shared Folders (can be passed multiple times).</td>
     </tr>
     <tr>
       <td><code>--drive-password &lt;pw&gt;</code></td>
-      <td>Protect shared folders and <code>curl</code> CLI routes with hashed HTTP Basic Auth.</td>
+      <td>Protect shared folders and <code>curl</code> CLI routes with a password.</td>
+    </tr>
+    <tr>
+      <td><code>--pin &lt;code&gt;</code></td>
+      <td>Require a Receive PIN / passcode before accepting incoming transfers.</td>
     </tr>
     <tr>
       <td><code>--read-only</code></td>
-      <td>Disable all uploads, folder uploads, clipboard pastes, and deletes on shared folders.</td>
+      <td>Disable uploads, clipboard pastes, and deletes on shared folders.</td>
     </tr>
     <tr>
       <td><code>--ip-approve</code></td>
-      <td>Require host-only approval for LAN clients (Allow/Block managed from the host UI).</td>
-    </tr>
-    <tr>
-      <td><code>--tls</code></td>
-      <td>Enable local self-signed HTTPS (requires <code>openssl</code> in PATH; enables in-browser camera QR scanning).</td>
-    </tr>
-    <tr>
-      <td><code>--no-browser</code></td>
-      <td>Start the server without auto-opening a browser tab.</td>
+      <td>Require host-side approval for LAN browser clients (Allow / Block shield).</td>
     </tr>
   </tbody>
 </table>
 
-<h2>Changelog</h2>
-
-<h3>v2.1.1 (Native Android Launch)</h3>
+<h2>Features</h2>
 
 <ul>
-  <li><strong>Native Android App Released:</strong> Launched the standalone DirectDrop Android app built in pure Java and the Android SDK with zero external dependencies and a ~330 KB footprint.</li>
-  <li><strong>Material 3 Expressive UI:</strong> Added dynamic theming, tactile spring motion, and an M3 Expressive morphing status indicator for live Wi-Fi status.</li>
-  <li><strong>DirectStream &amp; Local Transfers:</strong> Included built-in LAN discovery, shared folder hosting, live media preview/streaming, QR pairing, and encrypted local transfers.</li>
+  <li><strong>Ultra-Lightweight &amp; Zero Bloat:</strong> Pure Java + Android SDK (~346 KB APK) on mobile, a Python 3.8+ standard-library local server on PC, and a single-file fullscreen Web UI—no cloud accounts, no telemetry, and no required third-party packages.</li>
+  <li><strong>Multi-Strategy LAN Discovery:</strong> Dual UDP broadcast (<code>41876</code>) + multicast (<code>224.0.0.167:53317</code>) paired with a fast <code>/24</code> HTTP subnet scanner fallback for routers and hotspots that block multicast.</li>
+  <li><strong>Local Security &amp; Access Controls:</strong> Receive PIN / passcode protection (inspired by LocalSend), manual Accept/Decline prompts with selective file acceptance, Quick Save (<code>off</code> / <code>trusted</code> / <code>all</code>), QR code pairing, shared folder password protection, read-only mode, and host-only IP Allow/Block controls. <em>(DirectDrop is built for trusted local Wi-Fi networks and personal hotspots rather than untrusted public networks.)</em></li>
+  <li><strong>Shared Folders &amp; DirectStream:</strong> Share multiple local folders with recursive search, inline video/audio/image playback via RFC 9110 <code>HTTP 206 Partial Content</code> byte-range seeking, and a fullscreen media lightbox.</li>
+  <li><strong>On-the-Fly Streaming ZIP, Uploads &amp; <code>curl</code> CLI:</strong> Download entire folders as chunked streaming ZIP archives with no temp files, drag-and-drop uploads, 1-tap clipboard text saving, and direct <code>curl</code> <code>GET</code> / <code>PUT</code> / <code>DELETE</code> support.</li>
+  <li><strong>Material 3 Expressive Design:</strong> Matching Light &amp; Dark M3 palettes across Android, Web UI, and the Tkinter control window, including the 7-shape morphing <strong>Live on Wi-Fi</strong> status indicator.</li>
+</ul>
+
+<h2>Why Local-Only? (No Internet P2P)</h2>
+
+<p>
+  Reliable peer-to-peer (P2P) file sharing across different networks (like mobile data to Wi-Fi) requires <strong>TURN relay servers</strong> to bypass strict carrier firewalls and CGNAT. Good TURN servers cost money to run and scale.
+</p>
+
+<p>
+  I don't have the money to buy TURN servers right now, and I don't expect donations yet because everyone wants to use free stuff. Instead of shipping a broken internet mode or paying out of pocket, DirectDrop is kept <strong>free, lightweight, and local-only</strong> — running at local Wi-Fi/Ethernet speed on your own devices.
+</p>
+
+<h2>Repository Structure</h2>
+
+<pre><code>DirectDrop/
+├── android/               # Native Android app source (Java / Android SDK)
+├── desktop/               # PC Web UI &amp; local LAN server (Python 3.8+)
+│   ├── directdrop_pc/     # HTTP server, discovery, shared folders, transfer protocol, optional Tkinter UI
+│   ├── web/               # Embedded fullscreen Web UI served locally
+│   ├── tests/             # Automated cross-connect tests
+│   ├── run.py             # Main PC launcher
+│   ├── launch-linux.sh    # Linux / macOS quick launcher
+│   └── launch-windows.bat # Windows quick launcher
+├── index.html             # Fullscreen Web UI (GitHub Pages root)
+├── manifest.webmanifest   # Fullscreen PWA manifest
+├── LICENSE                # GPL-3.0 License
+└── README.md</code></pre>
+
+<h2>Changelog</h2>
+
+<h3>v2.1.1 (Android App + PC Web UI Cross-Connect)</h3>
+
+<ul>
+  <li><strong>Native Android App Released:</strong> Standalone ~346 KB signed APK built in pure Java + Android SDK with M3 Expressive UI, 1300ms morphing <strong>Live on Wi-Fi</strong> status indicator, direct transfers, shared folders, and DirectStream.</li>
+  <li><strong>PC Web UI &amp; Python Server Updated:</strong> Zero-dependency Python 3.8+ local server with fullscreen Web UI, optional Tkinter control window, Windows/Linux multicast fixes, smart LAN IP detection, high-DPI scaling, and chunked Android upload streaming.</li>
+  <li><strong>Inbuilt Fullscreen Mode &amp; GitHub Pages Support:</strong> Added edge-to-edge fullscreen mode (<code>⛶ Fullscreen</code> / <code>F11</code> / <code>--web-app</code> / <code>--fullscreen</code>) and PWA fullscreen manifest across the local Web UI and GitHub Pages.</li>
 </ul>
 
 <h3>v2.0.0</h3>
 
 <ul>
-  <li><strong>Multi-Root Shared Folders:</strong> Added a LAN-only <strong>Files</strong> tab (<code>js/drive.js</code>) supporting multiple shared directories via <code>--share</code> or live host-side add/remove, breadcrumb navigation, <code>ETag</code>/<code>304</code> gzipped listings, recursive search, type filters, sort cycling, folder deep-links, and offline folder QR codes.</li>
-  <li><strong>Inline Media Streaming &amp; Lightbox:</strong> Added RFC 9110 <code>HTTP 206 Partial Content</code> byte-range streaming for video, audio, and images with Prev/Next navigation and keyboard controls.</li>
-  <li><strong>On-the-Fly Streaming ZIP:</strong> Added chunked HTTP/1.1 streaming ZIP downloads for full folders and multi-selected items with zero temporary files.</li>
-  <li><strong>Uploads, Clipboard Paste &amp; <code>curl</code> CLI:</strong> Added non-overwriting file/folder uploads, drag-and-drop support, 1-tap clipboard text paste, bulk delete, and full <code>curl</code> CLI access (<code>GET</code>, <code>PUT</code>, <code>DELETE</code>).</li>
-  <li><strong>Host-Only Security Controls:</strong> Added <code>--drive-password</code> (salted HTTP Basic Auth), <code>--read-only</code> mode, and host-only <code>--ip-approve</code> Allow/Block controls, alongside canonical path isolation and anti-XSS attachment enforcement.</li>
-  <li><strong>UI &amp; Stability Fixes:</strong> Cleaned up redundant status badges, fixed frame-0 header/passphrase bindings, and preserved <code>#drive=...</code> deep-links when leaving rooms.</li>
+  <li><strong>Multi-Root Shared Folders:</strong> Added LAN Files browsing across multiple roots with recursive search, type filters, breadcrumb navigation, and folder QR codes.</li>
+  <li><strong>Inline Media Streaming &amp; Streaming ZIP:</strong> Added RFC 9110 <code>HTTP 206 Partial Content</code> byte-range media streaming and chunked streaming ZIP downloads with no temp files.</li>
+  <li><strong>Uploads, Clipboard Paste &amp; Security Controls:</strong> Added drag-and-drop uploads, 1-tap clipboard saving, <code>curl</code> CLI support, drive password auth, read-only mode, and IP approval.</li>
 </ul>
 
 <h3>v1.4.1</h3>
 
 <ul>
-  <li><strong>Modular CSS Architecture:</strong> Split the monolithic stylesheet into parallel-loaded <code>css/tokens.css</code>, <code>css/components.css</code>, and <code>css/layout.css</code> for cleaner styling and easier maintenance.</li>
-  <li><strong>Live Wi-Fi Device Discovery:</strong> Added live device presence, instant device renaming, and 1-tap connect invites across both GitHub Pages (same-Wi-Fi P2P) and the Desktop LAN server (SSE presence hub + UDP multicast on <code>224.0.0.167:53317</code>).</li>
-  <li><strong>GitHub Pages Same-Wi-Fi Fix:</strong> Resolved the <code>Server Offline</code> lockout when opening from GitHub Pages so devices on the same Wi-Fi connect directly with zero paid TURN relays.</li>
-  <li><strong>Asset &amp; Cache Updates:</strong> Updated LAN server static route whitelists and bumped asset cache versions.</li>
+  <li><strong>Live Wi-Fi Device Discovery:</strong> Added live device presence, instant device renaming, and 1-tap connect invites across GitHub Pages and the local LAN server.</li>
+  <li><strong>Modular Web Architecture:</strong> Cleaned up styling and resolved same-Wi-Fi connection issues.</li>
 </ul>
 
 <h2>Open-Source Credits &amp; Attribution</h2>
 
 <ul>
-  <li><strong><a href="https://github.com/Cyberkillert/SpotCast">SpotCast</a> &amp; <a href="https://github.com/matan-h/Transfer">matan-h/Transfer</a>:</strong> Shared folder browsing, inline media streaming, on-the-fly ZIP downloads, and CLI features are forked from SpotCast, which is based on the upstream Transfer project.</li>
-  <li><strong><a href="https://github.com/localsend/localsend">LocalSend</a>:</strong> Inspiration for local-network device discovery and cross-platform LAN transfer workflows.</li>
-  <li><strong><a href="https://m3.material.io/">Material 3 Expressive</a>:</strong> Visual language, color system, and motion guidelines used in the native Android app.</li>
+  <li><strong><a href="https://github.com/Cyberkillert/SpotCast">SpotCast</a> &amp; <a href="https://github.com/matan-h/Transfer">matan-h/Transfer</a>:</strong> Shared folder browsing, inline media streaming, on-the-fly ZIP downloads, and CLI features are forked/adapted from SpotCast, which is based on the upstream Transfer project.</li>
+  <li><strong><a href="https://github.com/localsend/localsend">LocalSend</a>:</strong> Inspiration for local-network device discovery, selective file acceptance, the Receive PIN / passcode protection feature, and cross-platform LAN transfer workflows.</li>
+  <li><strong><a href="https://m3.material.io/">Material 3 Expressive</a>:</strong> Visual language, color system, and morphing motion guidelines used across the Android and Web interfaces.</li>
   <li><strong><a href="https://shields.io/">Shields.io</a>:</strong> Status and release badges used in this documentation.</li>
 </ul>
 
