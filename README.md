@@ -90,15 +90,19 @@ Cross-network P2P transfers (mobile data to Wi-Fi) need TURN relay servers to ge
 
 ```text
 DirectDrop/
-├── .github/workflows/     # GitHub Pages deploy workflow
+├── .github/workflows/     # GitHub Pages workflow (deploys desktop/web/)
 ├── android/               # Native Android app (Java / Android SDK)
+│   ├── app/               # Source, resources, and assets/avatar.png
+│   └── gradlew
 ├── desktop/               # Desktop LAN server & Web UI (Python 3.8+)
 │   ├── directdrop_pc/     # HTTP server, discovery, drive, transfers, optional Tk UI
 │   ├── web/               # Split Web UI (index.html, style.css, app.js, manifest, avatar)
 │   ├── tests/             # Automated test suite
 │   ├── run.py
 │   ├── launch-linux.sh
-│   └── launch-windows.bat
+│   ├── launch-windows.bat
+│   ├── requirements.txt
+│   └── README.md
 ├── LICENSE
 └── README.md
 ```
