@@ -7,12 +7,12 @@
       "category": "Tools",
       "shortDesc": "Local Wi-Fi and hotspot file sharing and media streaming.",
       "description": "Local Wi-Fi and hotspot file sharing and media streaming between Android and desktop PCs (Linux, Windows, macOS). No cloud uploads, no external servers.\n\nSending & Cross-Connect:\nShare files, text, and installed apps over Wi-Fi or hotspot, or send directly by IP. Native Android app, desktop PC Web UI/server, and curl CLI speak the same local protocol.\n\nLAN Discovery & Security:\nUDP broadcast, multicast, and /24 subnet scan fallback. Includes Receive PIN, manual Accept/Decline with selective file acceptance, Quick Save, QR pairing, shared folder password, read-only mode, and IP approval.\n\nShared Folders & Streaming:\nMulti-root folder sharing, search, HTTP 206 media playback, streaming ZIP downloads, drag-and-drop uploads, clipboard paste, custom save folder, gallery media saving, and persistent transfer history.",
-      "icon": "icons/directdrop.png",
+      "icon": "https://raw.githubusercontent.com/MGXARNAB/DirectDrop/main/app-icon/directdrop.png",
       "screenshots": [
-        "screenshots/directdrop/0.png",
-        "screenshots/directdrop/1.png",
-        "screenshots/directdrop/3.png",
-        "screenshots/directdrop/4.png"
+        "https://raw.githubusercontent.com/MGXARNAB/DirectDrop/main/screenshots/0.png",
+        "https://raw.githubusercontent.com/MGXARNAB/DirectDrop/main/screenshots/1.png",
+        "https://raw.githubusercontent.com/MGXARNAB/DirectDrop/main/screenshots/3.png",
+        "https://raw.githubusercontent.com/MGXARNAB/DirectDrop/main/screenshots/4.png"
       ],
       "version": "2.1.2",
       "download": "https://github.com/MGXARNAB/DirectDrop/releases/latest/download/DirectDrop-v2.1.2.apk",
