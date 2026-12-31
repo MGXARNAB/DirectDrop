@@ -38,41 +38,7 @@
 2. Install the APK (uninstall older debug builds first).
 3. Connect to Wi-Fi or a hotspot and open the app.
 
-### Linux / macOS (Desktop Only)
-
-```bash
-git clone https://github.com/MGXARNAB/DirectDrop.git
-cd DirectDrop
-chmod +x desktop/launch-linux.sh
-./desktop/launch-linux.sh
-```
-
-### Windows 10 / 11 (Desktop Only)
-
-1. Install [Python 3.8+](https://www.python.org/downloads/) with **Add Python to PATH** checked.
-2. Clone the repo or extract `DirectDrop-PC-v2.2.0.zip` from Releases.
-3. Run `desktop\launch-windows.bat` (or `python desktop\run.py`).
-
-By default, `desktop/run.py` starts the LAN server on port `8765` and opens the desktop Web UI in a chromeless browser window. The [GitHub Pages UI](https://mgxarnab.github.io/DirectDrop/) auto-detects a running local desktop server on port `8765`. Mobile browsers and Termux are redirected to use the native Android app.
-
-## CLI Options (`desktop/run.py`)
-
-| Flag | Effect |
-| --- | --- |
-| `--fullscreen` | Open directly in edge-to-edge fullscreen (`F11` toggles anytime). |
-| `--browser` | Open in a normal browser tab instead of an app window. |
-| `--headless` | Run the server and LAN discovery in the terminal with no UI window. |
-| `--tk` | Launch the optional Tkinter control window instead of the Web UI. |
-| `--port <n>` | Use a custom HTTP port (default: `8765`). |
-| `--share <dir>` | Add a shared folder on startup (repeatable). |
-| `--drive-password <pw>` | Require a password for shared folders and `curl` routes. |
-| `--pin <code>` | Require a Receive PIN before accepting incoming transfers. |
-| `--read-only` | Disable uploads, clipboard pastes, and deletes in shared folders. |
-| `--ip-approve` | Require manual Allow/Block approval for LAN browser clients. |
-
-```bash
-python3 desktop/run.py --share ~/Downloads --pin 2468 --ip-approve
-```
+## Desktop mode is currently in maintenance
 
 ## Features
 
@@ -94,7 +60,7 @@ DirectDrop/
 ├── android/               # Native Android app (Java / Android SDK)
 │   ├── app/               # Source, resources, and assets/avatar.png
 │   └── gradlew
-├── desktop/               # Desktop LAN server & Web UI (Python 3.8+)
+├── desktop/               # Currently in maintenance
 │   ├── directdrop_pc/     # HTTP server, discovery, drive, transfers, optional Tk UI
 │   ├── web/               # Split Web UI (index.html, style.css, app.js, manifest, avatar)
 │   ├── tests/             # Automated test suite
