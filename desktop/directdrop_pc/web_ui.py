@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import pathlib
 
-
 def get_web_asset(filename: str) -> bytes:
     pkg_parent = pathlib.Path(__file__).resolve().parent.parent
     candidates = [

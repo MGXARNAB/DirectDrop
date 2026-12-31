@@ -81,16 +81,13 @@ MEDIA_MIME_MAP: Dict[str, str] = {
     "apk": "application/vnd.android.package-archive",
 }
 
-
 def random_token(byte_count: int = 16) -> str:
     return base64.urlsafe_b64encode(secrets.token_bytes(byte_count)).rstrip(b"=").decode("ascii")
-
 
 def constant_time_equals(a: Optional[str], b: Optional[str]) -> bool:
     if a is None or b is None:
         return False
     return hmac.compare_digest(a.encode("utf-8"), b.encode("utf-8"))
-
 
 def hash_password(password: str) -> str:
     salt = secrets.token_bytes(16)
@@ -98,7 +95,6 @@ def hash_password(password: str) -> str:
     s_b64 = base64.urlsafe_b64encode(salt).rstrip(b"=").decode("ascii")
     d_b64 = base64.urlsafe_b64encode(derived).rstrip(b"=").decode("ascii")
     return f"pbkdf2${PBKDF2_ITERATIONS}${s_b64}${d_b64}"
-
 
 def verify_password(stored_hash: Optional[str], candidate: Optional[str]) -> bool:
     if not stored_hash or not stored_hash.strip():
@@ -117,11 +113,9 @@ def verify_password(stored_hash: Optional[str], candidate: Optional[str]) -> boo
     except Exception:
         return False
 
-
 def _b64url_decode(val: str) -> bytes:
     pad = "=" * ((4 - len(val) % 4) % 4)
     return base64.urlsafe_b64decode(val + pad)
-
 
 def parse_basic_auth_password(auth_header: Optional[str]) -> Optional[str]:
     if not auth_header or not auth_header.lower().startswith("basic "):
@@ -132,13 +126,11 @@ def parse_basic_auth_password(auth_header: Optional[str]) -> Optional[str]:
     except Exception:
         return None
 
-
 def get_extension(filename: str) -> str:
     if not filename:
         return ""
     base = os.path.basename(filename)
     return base.rsplit(".", 1)[1].lower() if "." in base else ""
-
 
 def classify_kind_and_mime(filename: str) -> Tuple[str, str]:
     ext = get_extension(filename)
@@ -158,7 +150,6 @@ def classify_kind_and_mime(filename: str) -> Tuple[str, str]:
         return "doc", mime
     return "file", mime
 
-
 def sanitize_filename(raw: Optional[str], fallback: str = "file") -> str:
     if not raw:
         return fallback
@@ -177,7 +168,6 @@ def sanitize_filename(raw: Optional[str], fallback: str = "file") -> str:
             name = name[:200]
     return name
 
-
 def unique_filepath(directory: str, filename: str) -> str:
     safe = sanitize_filename(filename)
     base_path = os.path.join(directory, safe)
@@ -189,7 +179,6 @@ def unique_filepath(directory: str, filename: str) -> str:
         if not os.path.exists(cand):
             return cand
     return os.path.join(directory, f"{stem}_{random_token(4)}{ext}")
-
 
 def safe_join_inside(root_dir: str, rel_segments: List[str]) -> Optional[str]:
     """Resolve a path strictly inside root_dir, blocking path traversal and symlink escapes."""
@@ -207,7 +196,6 @@ def safe_join_inside(root_dir: str, rel_segments: List[str]) -> Optional[str]:
         return None
     return target_real
 
-
 def normalize_ip(raw_ip: Optional[str]) -> str:
     if not raw_ip:
         return ""
@@ -220,7 +208,6 @@ def normalize_ip(raw_ip: Optional[str]) -> str:
         ip = ip[7:]
     return ip
 
-
 def is_loopback_ip(raw_ip: Optional[str]) -> bool:
     ip = normalize_ip(raw_ip)
     if not ip:
@@ -231,7 +218,6 @@ def is_loopback_ip(raw_ip: Optional[str]) -> bool:
         return ipaddress.ip_address(ip).is_loopback
     except ValueError:
         return ip.startswith("127.")
-
 
 def is_non_lan_ip(raw_ip: Optional[str]) -> bool:
     ip = normalize_ip(raw_ip)
@@ -249,7 +235,6 @@ def is_non_lan_ip(raw_ip: Optional[str]) -> bool:
         return True
     return False
 
-
 def _score_lan_ip(ip: str) -> int:
     if is_non_lan_ip(ip):
         return -100
@@ -262,7 +247,6 @@ def _score_lan_ip(ip: str) -> int:
     if ip.startswith("172."):
         return 40
     return 10
-
 
 def get_all_local_ipv4s() -> Set[str]:
     ips: Set[str] = {"127.0.0.1"}
@@ -305,7 +289,6 @@ def get_all_local_ipv4s() -> Set[str]:
             pass
     return ips
 
-
 def detect_lan_ip(ip_filter: str = "") -> str:
     all_ips = [ip for ip in get_all_local_ipv4s() if not is_non_lan_ip(ip)]
     if ip_filter and ip_filter.strip():
@@ -326,7 +309,6 @@ def detect_lan_ip(ip_filter: str = "") -> str:
         pass
     all_ips.sort(key=lambda ip: (_score_lan_ip(ip) + (15 if ip == default_ip else 0), ip), reverse=True)
     return all_ips[0]
-
 
 def friendly_user_agent_name(ua: Optional[str]) -> str:
     if not ua or not ua.strip():
@@ -353,19 +335,17 @@ def friendly_user_agent_name(ua: Optional[str]) -> str:
         return "Mac Browser"
     return "LAN Browser"
 
-
 def format_bytes(num_bytes: int) -> str:
     if num_bytes < 0:
         return "0 B"
     if num_bytes < 1024:
         return f"{num_bytes} B"
     val = float(num_bytes)
-    for unit in ("KB", "MB", "GB", "TB"):
+    for unit in ("Kb", "Mb", "Gb", "Tb"):
         val /= 1024.0
-        if val < 1024.0 or unit == "TB":
+        if val < 1024.0 or unit == "Tb":
             return f"{val:.0f} {unit}" if val >= 100 else f"{val:.1f} {unit}"
     return f"{num_bytes} B"
-
 
 def format_speed(bytes_per_sec: int) -> str:
     if bytes_per_sec <= 0:
@@ -380,13 +360,25 @@ def format_speed(bytes_per_sec: int) -> str:
     return f"{bits:.0f} b/s"
 
 
+def format_eta(remaining_bytes: int, bytes_per_sec: int) -> str:
+    if remaining_bytes <= 0 or bytes_per_sec <= 0:
+        return ""
+    sec = max(1, int(remaining_bytes // bytes_per_sec))
+    if sec < 60:
+        return f"{sec}s left"
+    mins, rem_s = divmod(sec, 60)
+    if mins < 60:
+        return f"{mins}m {rem_s}s left"
+    hrs, rem_m = divmod(mins, 60)
+    return f"{hrs}h {rem_m}m left"
+
+
 @dataclass
 class ClientRecord:
     ip: str
     name: str
     status: str  # "allowed" | "pending" | "blocked"
     last_seen_ms: int
-
 
 class ClientAccessManager:
     ACTIVE_WINDOW_MS = 60_000

@@ -19,12 +19,10 @@ QUICK_SAVE_OFF = "off"
 QUICK_SAVE_TRUSTED = "trusted"
 QUICK_SAVE_ALL = "all"
 
-
 @dataclass
 class SharedFolderEntry:
     name: str
     path: str
-
 
 def default_config_dir() -> str:
     if sys.platform == "win32":
@@ -35,10 +33,8 @@ def default_config_dir() -> str:
         return os.path.join(xdg, "directdrop")
     return os.path.join(os.path.expanduser("~"), ".config", "directdrop")
 
-
 def default_save_dir() -> str:
     return os.path.join(os.path.expanduser("~"), "Downloads", "DirectDrop")
-
 
 def current_os_label() -> str:
     if sys.platform == "win32":
@@ -47,14 +43,12 @@ def current_os_label() -> str:
         return "macOS"
     return "Linux"
 
-
 def current_platform_id() -> str:
     if sys.platform == "win32":
         return "windows"
     if sys.platform == "darwin":
         return "macos"
     return "linux"
-
 
 class ConfigStore:
     def __init__(self, config_path: Optional[str] = None):
@@ -102,6 +96,8 @@ class ConfigStore:
                 "save_history": True,
                 "transfer_history": [],
                 "theme": "light",
+                "accent": "blue",
+                "recent_peers": [],
                 "fullscreen": False,
                 "discovery_timeout_ms": 500,
                 "multicast_group": DEFAULT_MULTICAST_GROUP,
@@ -406,4 +402,42 @@ class ConfigStore:
                 self._data["transfer_history"] = []
             else:
                 self._data["transfer_history"] = items[:50]
+            self.save()
+
+    @property
+    def accent(self) -> str:
+        with self._lock:
+            a = str(self._data.get("accent", "blue"))
+            return a if a in ("blue", "rose", "sage", "violet", "amber", "cyan") else "blue"
+
+    @accent.setter
+    def accent(self, val: str) -> None:
+        a = (val or "blue").strip().lower()
+        if a not in ("blue", "rose", "sage", "violet", "amber", "cyan"):
+            a = "blue"
+        with self._lock:
+            self._data["accent"] = a
+            self.save()
+
+    def get_recent_peers(self) -> List[Dict[str, str]]:
+        with self._lock:
+            raw = list(self._data.get("recent_peers") or [])
+        out: List[Dict[str, str]] = []
+        for item in raw:
+            if isinstance(item, dict) and item.get("url"):
+                out.append({"name": str(item.get("name") or item["url"]), "url": str(item["url"])})
+        return out[:6]
+
+    def record_recent_peer(self, name: str, url: str) -> None:
+        clean_url = (url or "").strip().rstrip("/")
+        if not clean_url:
+            return
+        clean_name = (name or clean_url).strip()[:48]
+        with self._lock:
+            cur = self.get_recent_peers()
+            nxt = [{"name": clean_name, "url": clean_url}]
+            for p in cur:
+                if p["url"].lower() != clean_url.lower() and len(nxt) < 6:
+                    nxt.append(p)
+            self._data["recent_peers"] = nxt
             self.save()

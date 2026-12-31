@@ -35,6 +35,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.KeyPair;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.Iterator;
@@ -231,8 +232,6 @@ public final class DirectTransferManager {
         for (TransferListener l : listeners) l.onOfferDismissed(id);
     }
 
-    // ==================== INCOMING ENCRYPTED BATCH / TEXT OFFER ====================
-
     public TransferItem createIncomingBatchOffer(String senderName, String senderDeviceId, String senderIp,
                                                  String senderPubKeyB64, List<FileSpec> files, boolean isText) {
         String id = SecurityUtils.randomToken(12);
@@ -251,7 +250,6 @@ public final class DirectTransferManager {
 
         synchronized (lock) { transfers.put(id, item); }
 
-        // Check Quick Save mode (cherry-picked from LocalSend!)
         String qsMode = PrefsStore.getQuickSaveMode(context);
         boolean autoAccept = PrefsStore.QUICK_SAVE_ALL.equals(qsMode)
                 || (PrefsStore.QUICK_SAVE_TRUSTED.equals(qsMode) && PrefsStore.isDeviceTrusted(context, senderDeviceId));
@@ -481,8 +479,6 @@ public final class DirectTransferManager {
         notifyTransfers();
     }
 
-    // ==================== OUTGOING ONE-TAP ENCRYPTED SEND (FILES, APKS, TEXT) ====================
-
     public void sendUrisToPeer(final String rawBaseUrl, final String peerLabel, final List<Uri> uris) {
         if (uris == null || uris.isEmpty()) return;
         List<FileSpec> specs = new ArrayList<>(uris.size());
@@ -508,7 +504,6 @@ public final class DirectTransferManager {
         FileSpec spec = new FileSpec("message.txt", bytes.length, "text/plain", null, null, text);
         startOutgoingBatch(normalizeBaseUrl(rawBaseUrl), peerLabel, Collections.singletonList(spec), bytes.length, true);
     }
-
 
     public void retryWithPin(String transferId, String pin) {
         TransferItem old;
@@ -613,7 +608,6 @@ public final class DirectTransferManager {
         try {
             if (item.canceled.get()) return;
 
-            // Client-side self-connection guard before hitting the network!
             URL parsedUrl = new URL(item.peerBaseUrl);
             String targetHost = SecurityUtils.normalizeIp(parsedUrl.getHost());
             int targetPort = parsedUrl.getPort() > 0 ? parsedUrl.getPort() : PrefsStore.DEFAULT_PORT;
@@ -801,14 +795,14 @@ public final class DirectTransferManager {
             try { sock.setSendBufferSize(512 * 1024); } catch (IOException ignored) {}
             try { sock.setReceiveBufferSize(256 * 1024); } catch (IOException ignored) {}
             sock.connect(new InetSocketAddress(host, port), 10_000);
-            sock.setSoTimeout(60_000);
+            sock.setSoTimeout(0);
 
             final BufferedOutputStream rawOut = new BufferedOutputStream(sock.getOutputStream(), 288 * 1024);
             String reqHdr = "POST " + reqPath + " HTTP/1.1\r\n"
                     + "Host: " + host + ":" + port + "\r\n"
                     + "Content-Type: application/octet-stream\r\n"
                     + "Transfer-Encoding: chunked\r\n"
-                    + "User-Agent: DirectDrop-Android/2.1.2\r\n"
+                    + "User-Agent: DirectDrop-Android/2.2.0\r\n"
                     + "Connection: close\r\n\r\n";
             rawOut.write(reqHdr.getBytes(StandardCharsets.US_ASCII));
 
@@ -850,6 +844,7 @@ public final class DirectTransferManager {
 
             rawOut.write("0\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
             rawOut.flush();
+            sock.setSoTimeout(60_000);
 
             // Read HTTP/1.1 status line and optional error body
             BufferedInputStream respIn = new BufferedInputStream(sock.getInputStream(), 8 * 1024);
@@ -921,14 +916,16 @@ public final class DirectTransferManager {
         }
     }
 
-    // ==================== REMOTE SHARED FOLDER BROWSE & DOWNLOAD ====================
-
     public RemoteListing fetchRemoteFiles(String rawBaseUrl, String vpath) {
+        return fetchRemoteFiles(rawBaseUrl, vpath, "");
+    }
+
+    public RemoteListing fetchRemoteFiles(String rawBaseUrl, String vpath, String password) {
         String baseUrl = normalizeBaseUrl(rawBaseUrl);
         try {
             String url = baseUrl + "/api/drive/files";
             if (vpath != null && !vpath.isEmpty()) url += "?path=" + urlEncode(vpath);
-            HttpResult res = getJson(url, 10_000, null);
+            HttpResult res = getJson(url, 10_000, null, buildBasicAuth(password));
             if (res.status == 401) return new RemoteListing("", Collections.emptyList(), "Device requires a shared folder password.");
             if (res.status == 403) return new RemoteListing("", Collections.emptyList(), parseErrorMessage(res.body, "Waiting for folder approval on that device."));
             if (res.status != 200) return new RemoteListing("", Collections.emptyList(), "Could not load files (HTTP " + res.status + ").");
@@ -953,6 +950,10 @@ public final class DirectTransferManager {
     }
 
     public void downloadRemoteFile(final String rawBaseUrl, final String peerName, final RemoteEntry entry) {
+        downloadRemoteFile(rawBaseUrl, peerName, entry, "");
+    }
+
+    public void downloadRemoteFile(final String rawBaseUrl, final String peerName, final RemoteEntry entry, final String password) {
         final String baseUrl = normalizeBaseUrl(rawBaseUrl);
         final String tid = SecurityUtils.randomToken(10);
         List<FileSpec> files = Collections.singletonList(new FileSpec(entry.name, entry.size, entry.mime, null));
@@ -976,8 +977,10 @@ public final class DirectTransferManager {
                 String dlUrl = baseUrl + "/api/drive/download?path=" + urlEncode(entry.path);
                 conn = (HttpURLConnection) new URL(dlUrl).openConnection();
                 item.activeConn = conn;
+                String authHdr = buildBasicAuth(password);
+                if (authHdr != null) conn.setRequestProperty("Authorization", authHdr);
                 conn.setConnectTimeout(10_000);
-                conn.setReadTimeout(60_000);
+                conn.setReadTimeout(120_000);
                 int code = conn.getResponseCode();
                 if (code != 200) throw new IOException("HTTP " + code);
 
@@ -1029,8 +1032,6 @@ public final class DirectTransferManager {
             }
         });
     }
-
-    // ==================== SNAPSHOTS & HELPERS ====================
 
     public List<TransferItem> getTransfersSnapshot() {
         List<TransferItem> list;
@@ -1230,10 +1231,21 @@ public final class DirectTransferManager {
         return new HttpResult(code, resp);
     }
 
+    private static String buildBasicAuth(String password) {
+        if (password == null || password.isEmpty()) return null;
+        String raw = "directdrop:" + password;
+        return "Basic " + Base64.getEncoder().encodeToString(raw.getBytes(StandardCharsets.UTF_8));
+    }
+
     private static HttpResult getJson(String urlStr, int readTimeoutMs, TransferItem track) throws IOException {
+        return getJson(urlStr, readTimeoutMs, track, null);
+    }
+
+    private static HttpResult getJson(String urlStr, int readTimeoutMs, TransferItem track, String authHeader) throws IOException {
         HttpURLConnection conn = (HttpURLConnection) new URL(urlStr).openConnection();
         if (track != null) track.activeConn = conn;
         conn.setRequestMethod("GET");
+        if (authHeader != null) conn.setRequestProperty("Authorization", authHeader);
         conn.setConnectTimeout(8_000);
         conn.setReadTimeout(readTimeoutMs);
         try {

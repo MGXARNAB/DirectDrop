@@ -114,7 +114,7 @@ public final class DirectStreamActivity extends Activity {
 
         View btnExit = findViewById(R.id.btnStreamExit);
         UiMotion.attachPressSpring(btnExit);
-        btnExit.setOnClickListener(v -> finish()); // Basic clean exit
+        btnExit.setOnClickListener(v -> finish());
 
         View btnPlayPause = findViewById(R.id.btnStreamPlayPause);
         UiMotion.attachPressSpring(btnPlayPause);

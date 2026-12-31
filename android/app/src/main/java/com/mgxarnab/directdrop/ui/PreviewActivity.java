@@ -276,7 +276,6 @@ public final class PreviewActivity extends Activity {
         });
     }
 
-
     private void launchDirectStream() {
         String name = names.get(currentIndex);
         String path = paths.get(currentIndex);
@@ -421,8 +420,6 @@ public final class PreviewActivity extends Activity {
         }
     }
 
-    // ==================== 1. PHOTO LIVE PREVIEW ====================
-
     private void loadPhoto(final int token, final String path, final Uri uri) {
         showLoading(getString(R.string.preview_loading));
         bg.execute(() -> {
@@ -459,8 +456,6 @@ public final class PreviewActivity extends Activity {
         });
     }
 
-    // ==================== 2. VIDEO LIVE STREAMING ====================
-
     private void loadVideo(final int token, final Uri uri) {
         showLoading("Buffering video…");
         videoContainer.setVisibility(View.VISIBLE);
@@ -482,8 +477,6 @@ public final class PreviewActivity extends Activity {
         videoView.setVideoURI(uri);
         videoView.requestFocus();
     }
-
-    // ==================== 3. AUDIO LIVE STREAMING ====================
 
     private void loadAudio(final int token, final String name, final Uri uri) {
         showLoading("Buffering audio…");
@@ -551,11 +544,9 @@ public final class PreviewActivity extends Activity {
         tvAudioPlayPause.setText(playing ? R.string.preview_pause : R.string.preview_play);
     }
 
-    // ==================== 4. PDF NATIVE PREVIEW (PdfRenderer) ====================
-
     private void loadPdf(final int token, final String path, final long fileSize) {
         if (fileSize > MAX_PDF_PREVIEW_BYTES) {
-            showError("PDF is larger than 35 MB. Tap Download to open it locally.");
+            showError("PDF is larger than 35 Mb. Tap Download to open it locally.");
             return;
         }
         showLoading("Loading PDF…");
@@ -670,8 +661,6 @@ public final class PreviewActivity extends Activity {
             }
         });
     }
-
-    // ==================== 5. TEXT / CODE / LOG LIVE PREVIEW ====================
 
     private void loadText(final int token, final String path) {
         showLoading(getString(R.string.preview_loading));

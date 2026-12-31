@@ -1,19 +1,22 @@
-"""Direct encrypted transfers (dd-e2e-v1) & remote shared-folder browser/downloader."""
+"""Direct encrypted transfers (dd-e2e-v1) and remote shared-folder client."""
 
 from __future__ import annotations
 
+import base64
 import http.client
 import io
 import json
 import os
+import socket
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional, Tuple
 
-from . import PROTOCOL_ID
+from . import APP_VERSION, DEFAULT_PORT, PROTOCOL_ID
 from .config import ConfigStore, QUICK_SAVE_ALL, QUICK_SAVE_TRUSTED
 from .crypto_e2e import decrypt_stream, derive_session_key, encrypt_stream, generate_ephemeral_keypair
 from .security import (
@@ -21,10 +24,27 @@ from .security import (
     constant_time_equals,
     get_all_local_ipv4s,
     random_token,
-    sanitize_filename,
     unique_filepath,
 )
 
+SOCKET_BUF_BYTES = 512 * 1024
+FILE_BUF_BYTES = 256 * 1024
+
+def _tune_socket(sock: Optional[socket.socket]) -> None:
+    if sock is None:
+        return
+    try:
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    except OSError:
+        pass
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, SOCKET_BUF_BYTES)
+    except OSError:
+        pass
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, SOCKET_BUF_BYTES)
+    except OSError:
+        pass
 
 @dataclass
 class FileSpec:
@@ -34,7 +54,6 @@ class FileSpec:
     source_path: Optional[str] = None
     inline_text: Optional[str] = None
 
-
 @dataclass
 class RemoteEntry:
     name: str
@@ -43,25 +62,23 @@ class RemoteEntry:
     kind: str
     mime: str
 
-
 @dataclass
 class RemoteListing:
     path: str
     entries: List[RemoteEntry]
     error: Optional[str] = None
 
-
 @dataclass
 class TransferItem:
     id: str
-    direction: str          # "OUTGOING" | "INCOMING"
+    direction: str
     peer_name: str
     peer_device_id: str
     peer_base_url: str
     files: List[FileSpec]
     total_bytes: int
     is_text_transfer: bool
-    state: str              # PENDING_APPROVAL | TRANSFERRING | DONE | DECLINED | CANCELED | FAILED
+    state: str
     message: str
     transferred_bytes: int = 0
     speed_bps: int = 0
@@ -71,7 +88,6 @@ class TransferItem:
     last_saved_name: Optional[str] = None
     received_text: Optional[str] = None
 
-    # Protocol internals
     upload_token: Optional[str] = None
     sender_pub_key_b64: Optional[str] = None
     receiver_pub_key_b64: Optional[str] = None
@@ -107,6 +123,16 @@ class TransferItem:
             return 0
         return min(100, int((self.transferred_bytes * 100) / self.total_bytes))
 
+    @property
+    def can_retry(self) -> bool:
+        if self.direction != "OUTGOING" or not self.peer_base_url or not self.files:
+            return False
+        if self.state not in ("FAILED", "CANCELED", "DECLINED"):
+            return False
+        if self.is_text_transfer:
+            return True
+        return all(f.source_path and os.path.isfile(f.source_path) for f in self.files)
+
     def cleanup_staged(self) -> None:
         for cp in self.cleanup_paths:
             try:
@@ -137,6 +163,7 @@ class TransferItem:
             "state": self.state,
             "message": self.message,
             "pinRequired": self.pin_required,
+            "canRetry": self.can_retry,
             "lastSavedPath": self.last_saved_path,
             "lastSavedName": self.last_saved_name,
             "receivedText": self.received_text,
@@ -152,15 +179,19 @@ class TransferItem:
             ],
         }
 
-
 def normalize_base_url(raw: str) -> str:
     s = (raw or "").strip()
     if not s:
         return ""
     if not s.startswith(("http://", "https://")):
         s = "http://" + s
-    return s.rstrip("/")
-
+    parsed = urllib.parse.urlsplit(s)
+    host = parsed.hostname or ""
+    if not host:
+        return s.rstrip("/")
+    port = parsed.port or DEFAULT_PORT
+    scheme = parsed.scheme or "http"
+    return f"{scheme}://{host}:{port}"
 
 class DirectTransferManager:
     def __init__(
@@ -257,7 +288,6 @@ class DirectTransferManager:
         self._persist_history()
         self._notify_updated()
 
-    # Incoming offer handling
     def create_incoming_batch_offer(
         self,
         sender_name: str,
@@ -274,7 +304,7 @@ class DirectTransferManager:
             direction="INCOMING",
             peer_name=sender_name or sender_ip,
             peer_device_id=sender_device_id or "",
-            peer_base_url=f"http://{sender_ip}",
+            peer_base_url=f"http://{sender_ip}:{DEFAULT_PORT}",
             files=files,
             total_bytes=total,
             is_text_transfer=is_text,
@@ -396,21 +426,25 @@ class DirectTransferManager:
         dest_path = unique_filepath(save_dir, fspec.name)
         tmp_path = dest_path + ".ddpart"
         base_done = item.transferred_bytes
-        start_t = time.monotonic()
-        last_notify = [0.0]
+        last_t = [time.monotonic()]
+        last_bytes = [0]
+        ema_bps = [0.0]
 
         def _on_prog(done: int) -> None:
             now = time.monotonic()
-            if now - last_notify[0] >= 0.12:
-                last_notify[0] = now
+            dt = now - last_t[0]
+            if dt >= 0.16:
+                inst = (done - last_bytes[0]) / dt
+                ema_bps[0] = inst if ema_bps[0] <= 0.0 else (ema_bps[0] * 0.65 + inst * 0.35)
+                last_t[0] = now
+                last_bytes[0] = done
                 item.transferred_bytes = base_done + done
-                elapsed = max(0.05, now - start_t)
-                item.speed_bps = int(done / elapsed)
+                item.speed_bps = int(ema_bps[0])
                 item.message = f"Receiving {item.completed_files + 1}/{item.expected_file_count} · {item.percent}%"
                 self._notify_updated()
 
         try:
-            with open(tmp_path, "wb") as out_f:
+            with open(tmp_path, "wb", buffering=FILE_BUF_BYTES) as out_f:
                 plain_n = decrypt_stream(stream, out_f, item.session_key, item.id, file_index, item.canceled, _on_prog)
             os.replace(tmp_path, dest_path)
             item.transferred_bytes = base_done + plain_n
@@ -446,7 +480,6 @@ class DirectTransferManager:
         item.canceled.set()
         item.state = "CANCELED"
         item.message = "Canceled"
-        item.cleanup_staged()
         item.decision_event.set()
         self._notify_updated()
         if notify_remote and item.remote_offer_id and item.peer_base_url:
@@ -456,7 +489,6 @@ class DirectTransferManager:
                 daemon=True,
             ).start()
 
-    # Outgoing dd-e2e-v1 transfers
     def send_files_to_peer(self, raw_base_url: str, peer_label: str, file_paths: List[str], pin: str = "", cleanup_paths: Optional[List[str]] = None) -> Optional[TransferItem]:
         specs: List[FileSpec] = []
         for p in file_paths:
@@ -476,6 +508,23 @@ class DirectTransferManager:
         spec = FileSpec(name="message.txt", size=len(raw), mime="text/plain; charset=utf-8", inline_text=text)
         return self._start_outgoing(raw_base_url, peer_label, [spec], is_text=True, pin=pin)
 
+    def retry_transfer(self, transfer_id: str) -> bool:
+        with self._lock:
+            old = self._transfers.get(transfer_id)
+        if old is None or not old.can_retry:
+            return False
+        old.pin_required = False
+        old.canceled.clear()
+        old.remote_offer_id = None
+        old.state = "TRANSFERRING"
+        old.transferred_bytes = 0
+        old.completed_files = 0
+        old.speed_bps = 0
+        old.message = f"Retrying connection to {old.peer_name}…"
+        self._notify_updated()
+        threading.Thread(target=self._run_outgoing_batch, args=(old,), daemon=True).start()
+        return True
+
     def retry_with_pin(self, transfer_id: str, pin: str) -> None:
         with self._lock:
             old = self._transfers.get(transfer_id)
@@ -487,12 +536,14 @@ class DirectTransferManager:
         old.state = "TRANSFERRING"
         old.transferred_bytes = 0
         old.completed_files = 0
+        old.speed_bps = 0
         old.message = "Retrying with PIN…"
         self._notify_updated()
         threading.Thread(target=self._run_outgoing_batch, args=(old,), daemon=True).start()
 
     def _start_outgoing(self, raw_base_url: str, peer_label: str, specs: List[FileSpec], is_text: bool, pin: str = "", cleanup_paths: Optional[List[str]] = None) -> TransferItem:
         base_url = normalize_base_url(raw_base_url)
+        self.config.record_recent_peer(peer_label or base_url, base_url)
         tid = random_token(10)
         total = sum(max(0, s.size) for s in specs)
         item = TransferItem(
@@ -519,7 +570,7 @@ class DirectTransferManager:
         try:
             parsed = urllib.parse.urlparse(item.peer_base_url)
             host = parsed.hostname or ""
-            target_port = parsed.port or 80
+            target_port = parsed.port or DEFAULT_PORT
             if host in get_all_local_ipv4s() and target_port == self.config.port:
                 item.state = "FAILED"
                 item.message = "Cannot send to your own device"
@@ -600,7 +651,6 @@ class DirectTransferManager:
                 if st == "declined":
                     item.state = "DECLINED"
                     item.message = f"Declined by {item.peer_name}"
-                    item.cleanup_staged()
                     self._notify_updated()
                     return
                 if st == "canceled":
@@ -664,38 +714,52 @@ class DirectTransferManager:
     ) -> int:
         parsed = urllib.parse.urlparse(base_url)
         host = parsed.hostname or "127.0.0.1"
-        port = parsed.port or 80
+        port = parsed.port or DEFAULT_PORT
         path = (
             f"/api/v1/upload?id={urllib.parse.quote(remote_offer_id)}"
             f"&index={file_idx}&token={urllib.parse.quote(token)}"
         )
 
-        conn = http.client.HTTPConnection(host, port, timeout=60)
+        conn = http.client.HTTPConnection(host, port, timeout=12)
         try:
+            conn.connect()
+            _tune_socket(conn.sock)
+            # Disable read/write timeout during bulk streaming; restore before reading final status.
+            if conn.sock is not None:
+                conn.sock.settimeout(None)
+
             conn.putrequest("POST", path)
             conn.putheader("Content-Type", "application/octet-stream")
             conn.putheader("Transfer-Encoding", "chunked")
-            conn.putheader("User-Agent", "DirectDrop-PC/2.1.2")
+            conn.putheader("User-Agent", f"DirectDrop-PC/{APP_VERSION}")
+            conn.putheader("Connection", "close")
             conn.endheaders()
+
+            raw_sock = conn.sock
 
             class _ChunkedWriter:
                 def write(self, data: bytes) -> int:
                     if data:
-                        conn.send(f"{len(data):x}\r\n".encode("ascii") + data + b"\r\n")
+                        packet = f"{len(data):x}\r\n".encode("ascii") + data + b"\r\n"
+                        raw_sock.sendall(packet)
                     return len(data)
                 def flush(self) -> None:
                     pass
 
-            start_t = time.monotonic()
-            last_notify = [0.0]
+            last_t = [time.monotonic()]
+            last_bytes = [0]
+            ema_bps = [0.0]
 
             def _prog(done: int) -> None:
                 now = time.monotonic()
-                if now - last_notify[0] >= 0.12:
-                    last_notify[0] = now
+                dt = now - last_t[0]
+                if dt >= 0.16:
+                    inst = (done - last_bytes[0]) / dt
+                    ema_bps[0] = inst if ema_bps[0] <= 0.0 else (ema_bps[0] * 0.65 + inst * 0.35)
+                    last_t[0] = now
+                    last_bytes[0] = done
                     item.transferred_bytes = base_sent + done
-                    elapsed = max(0.05, now - start_t)
-                    item.speed_bps = int(done / elapsed)
+                    item.speed_bps = int(ema_bps[0])
                     item.message = f"Sending {pos + 1}/{total_files} · {item.percent}%"
                     self._notify_updated()
 
@@ -703,12 +767,14 @@ class DirectTransferManager:
                 src = io.BytesIO(fs.inline_text.encode("utf-8"))
                 plain_sent = encrypt_stream(src, _ChunkedWriter(), aes_key, remote_offer_id, file_idx, item.canceled, _prog)
             elif fs.source_path:
-                with open(fs.source_path, "rb") as src:
+                with open(fs.source_path, "rb", buffering=FILE_BUF_BYTES) as src:
                     plain_sent = encrypt_stream(src, _ChunkedWriter(), aes_key, remote_offer_id, file_idx, item.canceled, _prog)
             else:
                 raise IOError("Missing source file")
 
-            conn.send(b"0\r\n\r\n")
+            raw_sock.sendall(b"0\r\n\r\n")
+            if raw_sock is not None:
+                raw_sock.settimeout(60.0)
             resp = conn.getresponse()
             resp_body = resp.read().decode("utf-8", errors="ignore")
             if resp.status < 200 or resp.status >= 300:
@@ -720,15 +786,13 @@ class DirectTransferManager:
             except Exception:
                 pass
 
-    # Remote shared folder client
     def fetch_remote_files(self, raw_base_url: str, vpath: str = "", password: str = "") -> RemoteListing:
         base_url = normalize_base_url(raw_base_url)
         url = f"{base_url}/api/drive/files"
         if vpath:
             url += f"?path={urllib.parse.quote(vpath)}"
-        headers = {"User-Agent": "DirectDrop-PC/2.1.2"}
+        headers = {"User-Agent": f"DirectDrop-PC/{APP_VERSION}"}
         if password:
-            import base64
             tok = base64.b64encode(f"directdrop:{password}".encode("utf-8")).decode("ascii")
             headers["Authorization"] = f"Basic {tok}"
         try:
@@ -757,6 +821,7 @@ class DirectTransferManager:
 
     def download_remote_file(self, raw_base_url: str, peer_name: str, entry: RemoteEntry, password: str = "") -> TransferItem:
         base_url = normalize_base_url(raw_base_url)
+        self.config.record_recent_peer(peer_name or base_url, base_url)
         tid = random_token(10)
         item = TransferItem(
             id=tid,
@@ -779,31 +844,35 @@ class DirectTransferManager:
             dest = unique_filepath(save_dir, entry.name)
             tmp = dest + ".ddpart"
             dl_url = f"{base_url}/api/drive/download?path={urllib.parse.quote(entry.path)}"
-            headers = {"User-Agent": "DirectDrop-PC/2.1.2"}
+            headers = {"User-Agent": f"DirectDrop-PC/{APP_VERSION}"}
             if password:
-                import base64
                 headers["Authorization"] = "Basic " + base64.b64encode(f"directdrop:{password}".encode("utf-8")).decode("ascii")
             try:
                 req = urllib.request.Request(dl_url, headers=headers)
-                with urllib.request.urlopen(req, timeout=30) as resp:
+                with urllib.request.urlopen(req, timeout=120) as resp:
                     cl = resp.headers.get("Content-Length")
                     if cl and cl.isdigit() and item.total_bytes <= 0:
                         item.total_bytes = int(cl)
                     done = 0
-                    start_t = time.monotonic()
-                    last_notify = 0.0
-                    with open(tmp, "wb") as f:
+                    last_t = time.monotonic()
+                    last_bytes = 0
+                    ema_bps = 0.0
+                    with open(tmp, "wb", buffering=FILE_BUF_BYTES) as f:
                         while not item.canceled.is_set():
-                            chunk = resp.read(64 * 1024)
+                            chunk = resp.read(FILE_BUF_BYTES)
                             if not chunk:
                                 break
                             f.write(chunk)
                             done += len(chunk)
                             now = time.monotonic()
-                            if now - last_notify >= 0.12:
-                                last_notify = now
+                            dt = now - last_t
+                            if dt >= 0.16:
+                                inst = (done - last_bytes) / dt
+                                ema_bps = inst if ema_bps <= 0.0 else (ema_bps * 0.65 + inst * 0.35)
+                                last_t = now
+                                last_bytes = done
                                 item.transferred_bytes = done
-                                item.speed_bps = int(done / max(0.05, now - start_t))
+                                item.speed_bps = int(ema_bps)
                                 item.message = f"Downloading · {item.percent}%"
                                 self._notify_updated()
                 if item.canceled.is_set():
@@ -838,7 +907,7 @@ class DirectTransferManager:
         req = urllib.request.Request(
             url,
             data=data,
-            headers={"Content-Type": "application/json", "User-Agent": "DirectDrop-PC/2.1.2"},
+            headers={"Content-Type": "application/json", "User-Agent": f"DirectDrop-PC/{APP_VERSION}"},
             method="POST",
         )
         try:
@@ -856,7 +925,7 @@ class DirectTransferManager:
 
     @staticmethod
     def _get_json(url: str, timeout: float = 10.0, extra_headers: Optional[Dict[str, str]] = None) -> Tuple[int, str]:
-        headers = {"User-Agent": "DirectDrop-PC/2.1.2"}
+        headers = {"User-Agent": f"DirectDrop-PC/{APP_VERSION}"}
         if extra_headers:
             headers.update(extra_headers)
         req = urllib.request.Request(url, headers=headers, method="GET")

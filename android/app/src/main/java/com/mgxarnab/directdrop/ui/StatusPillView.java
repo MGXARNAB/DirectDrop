@@ -8,6 +8,7 @@ import android.graphics.Path;
 import android.util.AttributeSet;
 import android.view.View;
 import android.view.animation.LinearInterpolator;
+import com.mgxarnab.directdrop.R;
 import com.mgxarnab.directdrop.util.UiMotion;
 
 /**
@@ -63,6 +64,7 @@ public final class StatusPillView extends View {
 
     private void init() {
         paint.setStyle(Paint.Style.FILL);
+        paint.setColor(getContext().getColor(R.color.m3_primary));
     }
 
     public void setPillColor(int color) {
@@ -217,8 +219,6 @@ public final class StatusPillView extends View {
         canvas.drawPath(path, paint);
         canvas.restore();
     }
-
-    // ==================== SHAPE GENERATORS (RUN ONCE AT CLASS LOAD) ====================
 
     private static void buildScallop(float[] out, int lobes, double baseR, double amp, double sharpness) {
         for (int k = 0; k < SAMPLES; k++) {

@@ -196,7 +196,6 @@ public final class SecurityUtils {
         }
     }
 
-
     public static boolean isNonLanIp(String rawIp) {
         String ip = normalizeIp(rawIp);
         if (ip.isEmpty() || isLoopbackIp(ip)) return true;

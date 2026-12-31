@@ -85,7 +85,6 @@ public final class NetworkMonitor {
         return false;
     }
 
-
     public static Set<String> getAllLocalIpv4s() {
         Set<String> ips = new HashSet<>();
         ips.add("127.0.0.1");

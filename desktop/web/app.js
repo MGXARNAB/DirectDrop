@@ -52,7 +52,7 @@
 
   function fmtBytes(n) {
     if (!n || n <= 0) return "0 B";
-    const u = ["B", "KB", "MB", "GB", "TB"];
+    const u = ["B", "Kb", "Mb", "Gb", "Tb"];
     let i = 0;
     let v = Number(n);
     while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
@@ -69,6 +69,21 @@
     return (bits >= 100 ? bits.toFixed(0) : bits.toFixed(1)) + " " + u[i];
   }
 
+  function fmtEta(remBytes, bytesPerSec) {
+    if (!remBytes || remBytes <= 0 || !bytesPerSec || bytesPerSec <= 0) return "";
+    const sec = Math.max(1, Math.floor(remBytes / bytesPerSec));
+    if (sec < 60) return `${sec}s left`;
+    const mins = Math.floor(sec / 60);
+    const remS = sec % 60;
+    if (mins < 60) return `${mins}m ${remS}s left`;
+    return `${Math.floor(mins / 60)}h ${mins % 60}m left`;
+  }
+
+  function extractFirstUrl(text) {
+    const m = String(text || "").match(/https?:\/\/[^\s<>"]+/i);
+    return m ? m[0] : "";
+  }
+
   function parsePeerBaseUrl(raw) {
     let s = (raw || "").trim();
     if (!s) return "";
@@ -79,6 +94,20 @@
     } catch {
       return s.replace(/\/+$/, "");
     }
+  }
+
+  function isPreviewableEntry(entry) {
+    if (!entry || entry.kind === "folder") return false;
+    if (["video", "audio", "image"].includes(entry.kind)) return true;
+    const ext = (entry.name || "").split(".").pop().toLowerCase();
+    return ["pdf", "txt", "md", "json", "csv", "log", "py", "js", "css", "html", "xml", "java", "kt", "c", "cpp", "rs", "sh", "yml", "yaml"].includes(ext);
+  }
+
+  function previewMode(name, kind) {
+    if (["video", "audio", "image"].includes(kind)) return kind;
+    const ext = (name || "").split(".").pop().toLowerCase();
+    if (ext === "pdf") return "pdf";
+    return "text";
   }
 
   function toast(msg) {
@@ -127,11 +156,13 @@
     transfers: [],
     pendingOffers: [],
     clients: [],
+    recentPeers: [],
     settings: null,
     currentPath: "",
     searchQuery: "",
     typeFilter: "all",
     fileEntries: [],
+    selectedPaths: new Set(),
     activeTab: "share",
     shownOfferIds: new Set(),
     shownPinIds: new Set(),
@@ -141,11 +172,9 @@
     detecting: false,
     polling: false,
     pollFailures: 0,
-    // Render signatures prevent redundant innerHTML rebuilds on unchanged polls.
     sig: { devices: "", roots: "", transfers: "", clients: "" },
   };
 
-  // Theme setup runs before the mobile gate so the gate inherits light/dark mode.
   const darkMedia = matchMedia("(prefers-color-scheme: dark)");
   let themePref = localStorage.getItem("dd_theme_pref") || "system";
 
@@ -154,16 +183,27 @@
     localStorage.setItem("dd_theme_pref", pref);
     const resolved = pref === "system" ? (darkMedia.matches ? "dark" : "light") : pref;
     document.documentElement.setAttribute("data-theme", resolved);
-    $("metaThemeColor").setAttribute("content", resolved === "dark" ? "#101318" : "#F6F8FC");
-    const iconHtml = ic(resolved === "dark" ? "light_mode" : "dark_mode");
-    $("btnTopTheme").innerHTML = iconHtml;
-    $("railThemeBtn").innerHTML = iconHtml;
+    $("metaThemeColor").setAttribute("content", resolved === "dark" ? "#0D1015" : "#F6F8FC");
+    $("railThemeBtn").innerHTML = ic(resolved === "dark" ? "light_mode" : "dark_mode");
     $("themeSegmented").querySelectorAll(".seg-btn").forEach((b) => {
       b.classList.toggle("active", b.dataset.themeOpt === pref);
     });
   }
 
   applyTheme(themePref);
+
+  let accentPref = localStorage.getItem("dd_accent_pref") || "blue";
+  function applyAccent(acc, persistServer = false) {
+    const valid = ["blue", "rose", "sage", "violet", "amber", "cyan"];
+    accentPref = valid.includes(acc) ? acc : "blue";
+    localStorage.setItem("dd_accent_pref", accentPref);
+    document.documentElement.setAttribute("data-accent", accentPref);
+    $("accentSwatches").querySelectorAll(".accent-swatch").forEach((b) => {
+      b.classList.toggle("active", b.dataset.accentOpt === accentPref);
+    });
+    if (persistServer && state.isHost) updateSettings({ accent: accentPref });
+  }
+  applyAccent(accentPref, false);
 
   if (!CLIENT.isDesktop) {
     document.body.classList.add("blocked-mobile");
@@ -178,14 +218,12 @@
     if (themePref === "system") applyTheme("system");
   });
 
-  // Populate static button & nav icons.
   $("railLogo").innerHTML = ic("logo", "lg");
   document.querySelectorAll("[data-ic]").forEach((el) => {
     const badge = el.querySelector(".nav-badge");
     el.innerHTML = ic(el.dataset.ic) + (badge ? badge.outerHTML : "");
   });
   $("btnTopQr").innerHTML = ic("qr");
-  $("btnTopInfo").innerHTML = ic("info");
   $("railInfoBtn").innerHTML = ic("info");
   $("btnHeroQr").innerHTML = ic("qr", "sm");
   $("btnCopyUrl").innerHTML = ic("copy", "sm");
@@ -193,20 +231,26 @@
   $("btnHeroScan").innerHTML = `${ic("radar", "sm")}<span>Scan Subnet</span>`;
   $("btnHeroManual").innerHTML = `${ic("link", "sm")}<span>Manual IP</span>`;
   $("btnHeroSendText").innerHTML = `${ic("chat", "sm")}<span>Send Text</span>`;
+  $("btnHeroSendClip").innerHTML = `${ic("copy", "sm")}<span>Clipboard</span>`;
   $("btnRefreshDevices").innerHTML = `${ic("refresh", "sm")}<span>Refresh</span>`;
   $("dropIcon").innerHTML = ic("upload", "lg");
   $("btnSavePaste").innerHTML = `${ic("send", "sm")}<span>Save</span>`;
   $("btnAddFolder").innerHTML = `${ic("add", "sm")}<span>Add Folder</span>`;
+  $("btnNewSubfolder").innerHTML = `${ic("add", "sm")}<span>New Folder</span>`;
+  $("btnUploadFolder").innerHTML = `${ic("upload", "sm")}<span>Upload Folder</span>`;
   $("btnOpenDownloads").innerHTML = `${ic("folder", "sm")}<span>Downloads</span>`;
   $("btnZipFolder").innerHTML = `${ic("zip", "sm")}<span>ZIP</span>`;
+  $("btnSelZip").innerHTML = `${ic("zip", "sm")}<span>Download ZIP</span>`;
+  $("btnSelDelete").innerHTML = `${ic("trash", "sm")}<span>Delete</span>`;
   $("btnFilesRefresh").innerHTML = ic("refresh", "sm");
   $("searchIconWrap").innerHTML = ic("search", "sm");
   $("btnClearSearch").innerHTML = ic("close", "sm");
   $("btnUpDir").innerHTML = `${ic("arrow_up", "sm")}<span>Up</span>`;
   $("btnTxOpenDownloads").innerHTML = `${ic("folder", "sm")}<span>Downloads</span>`;
   $("btnClearTx").innerHTML = `${ic("trash", "sm")}<span>Clear Done</span>`;
-  $("btnAutoDetectAgain").innerHTML = `${ic("radar", "sm")}<span>Auto-Detect Desktop</span>`;
+  $("btnAutoDetectAgain").innerHTML = `${ic("radar", "sm")}<span>Auto-Detect</span>`;
   $("btnConnectLan").innerHTML = `${ic("open_new", "sm")}<span>Connect</span>`;
+  $("lbDlBtn").innerHTML = `${ic("download", "sm")}<span>Download</span>`;
   $("lbFsBtn").innerHTML = `${ic("fullscreen", "sm")}<span>Fullscreen</span>`;
   $("lbCloseBtn").innerHTML = `${ic("close", "sm")}<span>Close</span>`;
 
@@ -214,21 +258,20 @@
     const cur = document.documentElement.getAttribute("data-theme");
     applyTheme(cur === "dark" ? "light" : "dark");
   }
-  $("btnTopTheme").onclick = cycleTheme;
   $("railThemeBtn").onclick = cycleTheme;
   $("themeSegmented").querySelectorAll(".seg-btn").forEach((b) => {
     b.onclick = () => applyTheme(b.dataset.themeOpt);
   });
+  $("accentSwatches").querySelectorAll(".accent-swatch").forEach((b) => {
+    b.onclick = () => applyAccent(b.dataset.accentOpt, true);
+  });
 
-  // Fullscreen controls (F11 and Fullscreen API).
   const isFullscreen = () => !!(document.fullscreenElement || document.webkitFullscreenElement);
 
   function updateFsIcons() {
     const fs = isFullscreen();
     document.body.classList.toggle("is-fullscreen", fs);
-    const ico = ic(fs ? "fullscreen_exit" : "fullscreen");
-    $("btnTopFs").innerHTML = ico;
-    $("railFsBtn").innerHTML = ico;
+    $("railFsBtn").innerHTML = ic(fs ? "fullscreen_exit" : "fullscreen");
     $("btnSetFullscreen").innerHTML = `${ic(fs ? "fullscreen_exit" : "fullscreen", "sm")}<span>${fs ? "Exit Fullscreen" : "Enter Fullscreen"}</span>`;
   }
 
@@ -249,7 +292,6 @@
   }
 
   updateFsIcons();
-  $("btnTopFs").onclick = () => toggleFullscreen(document.documentElement);
   $("railFsBtn").onclick = () => toggleFullscreen(document.documentElement);
   $("btnSetFullscreen").onclick = () => toggleFullscreen(document.documentElement);
   $("lbFsBtn").onclick = () => toggleFullscreen($("lightbox"));
@@ -257,110 +299,49 @@
   document.addEventListener("webkitfullscreenchange", updateFsIcons);
 
   document.addEventListener("keydown", (e) => {
+    const tag = (e.target && e.target.tagName) || "";
+    const typing = tag === "INPUT" || tag === "TEXTAREA" || (e.target && e.target.isContentEditable);
+    const lbOpen = $("lightbox").classList.contains("open");
+    const dlgOpen = $("dialogBackdrop").classList.contains("open");
+
     if (e.key === "F11") {
       e.preventDefault();
       toggleFullscreen(document.documentElement);
     } else if (e.key === "Escape") {
-      if ($("lightbox").classList.contains("open")) closeLightbox();
-      else if ($("dialogBackdrop").classList.contains("open")) closeDialog();
+      if (lbOpen) closeLightbox();
+      else if (dlgOpen) closeDialog();
+    } else if (lbOpen && !typing) {
+      if (e.key === " " || e.code === "Space") {
+        const media = $("lbBody").querySelector("video, audio");
+        if (media) {
+          e.preventDefault();
+          if (media.paused) media.play().catch(() => {});
+          else media.pause();
+        }
+      } else if (e.key.toLowerCase() === "f") {
+        e.preventDefault();
+        toggleFullscreen($("lightbox"));
+      }
+    } else if (!dlgOpen && !lbOpen) {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        switchTab("files");
+        $("searchInput").focus();
+      } else if (!typing && e.key === "/") {
+        e.preventDefault();
+        switchTab("files");
+        $("searchInput").focus();
+      } else if (!typing && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        const tabMap = { "1": "share", "2": "files", "3": "transfers", "4": "settings" };
+        if (tabMap[e.key]) switchTab(tabMap[e.key]);
+      }
     }
   });
 
-  // 7-shape morphing indicator matching Android StatusPillView.java.
-  // RAF loop runs only when connected, visible, and animations are enabled.
-  const SAMPLES = 96;
-  const COS = new Float32Array(SAMPLES);
-  const SIN = new Float32Array(SAMPLES);
-  for (let k = 0; k < SAMPLES; k++) {
-    const th = (2 * Math.PI * k) / SAMPLES;
-    COS[k] = Math.cos(th);
-    SIN[k] = Math.sin(th);
-  }
-  const makeScallop = (lobes, baseR, amp, sharp) => {
-    const a = new Float32Array(SAMPLES);
-    for (let k = 0; k < SAMPLES; k++) {
-      a[k] = baseR + amp * Math.pow(0.5 + 0.5 * Math.cos(lobes * (2 * Math.PI * k) / SAMPLES), sharp);
-    }
-    return a;
-  };
-  const makeSquircle = (p, scale) => {
-    const a = new Float32Array(SAMPLES);
-    for (let k = 0; k < SAMPLES; k++) {
-      a[k] = scale / Math.pow(Math.pow(Math.abs(COS[k]), p) + Math.pow(Math.abs(SIN[k]), p), 1 / p);
-    }
-    return a;
-  };
-  const SHAPES = [
-    makeScallop(10, 0.72, 0.25, 0.65),
-    makeScallop(9, 0.80, 0.16, 0.55),
-    makeScallop(5, 0.80, 0.17, 0.70),
-    makeScallop(2, 0.64, 0.30, 0.65),
-    makeScallop(8, 0.74, 0.23, 0.60),
-    makeScallop(4, 0.68, 0.28, 0.58),
-    makeSquircle(3.6, 0.82),
-  ];
-  const STATIC_DOT_PATH = "M 0 -0.52 A 0.52 0.52 0 1 0 0.001 -0.52 Z";
-
-  function springEase(t) {
-    if (t <= 0) return 0;
-    if (t >= 1) return 1;
-    const z = 0.68, wn = 8.2, wd = wn * Math.sqrt(1 - z * z);
-    let v = 1 - Math.exp(-z * wn * t) * (Math.cos(wd * t) + (z / Math.sqrt(1 - z * z)) * Math.sin(wd * t));
-    if (t > 0.85) {
-      const b = (t - 0.85) / 0.15;
-      v = v * (1 - b) + b;
-    }
-    return v;
-  }
-
-  let morphRafId = 0;
-  let morphStart = performance.now();
-
-  function tickMorph(now) {
-    morphRafId = 0;
-    if (!state.connected || !state.animationsEnabled || document.hidden) {
-      $("morphPath").setAttribute("d", STATIC_DOT_PATH);
-      return;
-    }
-    const stepMs = state.scanning ? 900 : 1300;
-    const g = ((now - morphStart) / stepMs) % SHAPES.length;
-    const iA = Math.floor(g);
-    const iB = (iA + 1) % SHAPES.length;
-    const lt = g - iA;
-    const m = springEase(lt);
-    const ang = (iA * 90 + lt * 50 + m * 40) * Math.PI / 180;
-    const ca = Math.cos(ang), sa = Math.sin(ang);
-    const rA = SHAPES[iA], rB = SHAPES[iB];
-    let d = "";
-    for (let k = 0; k < SAMPLES; k++) {
-      const r = rA[k] + (rB[k] - rA[k]) * m;
-      const x0 = r * COS[k], y0 = r * SIN[k];
-      d += (k === 0 ? "M" : "L") + (x0 * ca - y0 * sa).toFixed(3) + " " + (x0 * sa + y0 * ca).toFixed(3) + " ";
-    }
-    $("morphPath").setAttribute("d", d + "Z");
-    morphRafId = requestAnimationFrame(tickMorph);
-  }
-
-  function syncMorphLoop() {
-    const shouldRun = state.connected && state.animationsEnabled && !document.hidden;
-    if (shouldRun && !morphRafId) {
-      morphStart = performance.now();
-      morphRafId = requestAnimationFrame(tickMorph);
-    } else if (!shouldRun) {
-      if (morphRafId) {
-        cancelAnimationFrame(morphRafId);
-        morphRafId = 0;
-      }
-      $("morphPath").setAttribute("d", STATIC_DOT_PATH);
-    }
-  }
-
   document.addEventListener("visibilitychange", () => {
-    syncMorphLoop();
     if (!document.hidden && state.connected) pollState();
   });
 
-  // Tab navigation.
   function switchTab(tab) {
     state.activeTab = tab;
     document.querySelectorAll("[data-tab]").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
@@ -372,7 +353,6 @@
   });
   $("railLogo").onclick = () => switchTab("share");
 
-  // Modal helpers. Incrementing dialogToken invalidates stale async renders if the dialog closes early.
   function openDialog(html, wide = false) {
     state.dialogToken++;
     const box = $("dialogBox");
@@ -404,7 +384,6 @@
     if (e.target === $("dialogBackdrop")) closeDialog();
   };
 
-  // Developer avatar loads strictly from local avatar.png; falls back to "M" monogram if absent.
   function bindDevAvatars(scope) {
     (scope || document).querySelectorAll("img.dev-avatar-img").forEach((img) => {
       if (img.dataset.bound === "1") return;
@@ -420,7 +399,7 @@
   function openCreditsDialog() {
     openDialog(`
       <h3>About DirectDrop</h3>
-      <div class="muted">v2.1.2 · Local LAN file sharing &amp; media streaming · GPL-3.0</div>
+      <div class="muted">v2.2.0 · Local LAN file share &amp; DirectStream · GPL-3.0</div>
       <div class="stack">
         <div class="credit-item">
           <div class="dev-credit">
@@ -436,21 +415,21 @@
                   <a class="credit-link" href="https://instagram.com/aosp_arnab" target="_blank" rel="noopener">@aosp_arnab</a>
                 </span>
               </div>
-              <div class="muted">Developer</div>
+              <div class="muted small">Developer</div>
             </div>
           </div>
         </div>
         <div class="credit-item">
           <div class="credit-head"><a class="credit-link" href="https://github.com/Cyberkillert/SpotCast" target="_blank" rel="noopener">SpotCast</a></div>
-          <div class="muted">Shared folders, HTTP 206 media streaming, streaming ZIP, and CLI workflows.</div>
+          <div class="muted small">Shared folders, HTTP 206 media streaming, streaming ZIP, and CLI workflows.</div>
         </div>
         <div class="credit-item">
           <div class="credit-head"><a class="credit-link" href="https://github.com/matan-h/Transfer" target="_blank" rel="noopener">matan-h/Transfer</a></div>
-          <div class="muted">Upstream LAN file server behind SpotCast (IP approval, password auth, paste, curl).</div>
+          <div class="muted small">Upstream LAN file server behind SpotCast.</div>
         </div>
         <div class="credit-item">
           <div class="credit-head"><a class="credit-link" href="https://github.com/localsend/localsend" target="_blank" rel="noopener">LocalSend</a></div>
-          <div class="muted">LAN discovery, selective file acceptance, Quick Save, and Receive PIN / passcode inspiration.</div>
+          <div class="muted small">LAN discovery, selective file acceptance, Quick Save, and Receive PIN design.</div>
         </div>
       </div>
       <div class="dialog-actions">
@@ -460,12 +439,10 @@
     bindDevAvatars($("dialogBox"));
     $("dlgCreditsDone").onclick = closeDialog;
   }
-  $("btnTopInfo").onclick = openCreditsDialog;
   $("railInfoBtn").onclick = openCreditsDialog;
 
   const apiFetch = (path, opts = {}) => fetch((state.apiBase || "") + path, opts);
 
-  // Local server discovery (supports same-origin and HTTPS GitHub Pages -> loopback via PNA).
   async function probeServer(baseUrl, timeoutMs = 1400) {
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);
@@ -512,11 +489,10 @@
           state.sig = { devices: "", roots: "", transfers: "", clients: "" };
           if (hit.baseUrl) localStorage.setItem("dd_last_lan_host", hit.baseUrl);
           $("connectCard").classList.remove("show");
-          syncMorphLoop();
           await pollState();
           loadFiles("");
           if (isGhOrFile && hit.baseUrl) {
-            toast(`Connected to ${hit.info.os || "Desktop"} server (${hit.info.deviceName})`);
+            toast(`Connected to ${hit.info.deviceName}`);
           }
           return true;
         }
@@ -524,7 +500,6 @@
 
       state.connected = false;
       state.isHost = false;
-      syncMorphLoop();
       renderOfflineState(isGhOrFile);
       return false;
     } finally {
@@ -535,16 +510,16 @@
   function renderOfflineState(isGh) {
     $("connectCard").classList.add("show");
     $("platformChip").classList.add("offline");
-    $("platformChipText").textContent = `${CLIENT.label} · Standalone`;
+    $("platformChipText").textContent = `${CLIENT.label} · Offline`;
     $("statusPill").className = "status-pill stopped";
-    $("statusText").textContent = isGh ? "GitHub Pages Hub" : "Server Offline";
+    $("statusText").textContent = isGh ? "Standalone Hub" : "Server Offline";
     $("hostModeText").textContent = CLIENT.label;
     $("heroDeviceName").textContent = "DirectDrop";
     $("heroUrlText").textContent = "Start desktop/run.py or enter LAN IP";
     if (document.activeElement !== $("lanHostInput") && !$("lanHostInput").value) {
       $("lanHostInput").value = localStorage.getItem("dd_last_lan_host") || "http://192.168.1.10:8765";
     }
-    ["btnHeroRename", "btnHeroScan", "btnHeroManual", "btnHeroSendText", "btnAddFolder", "btnOpenDownloads",
+    ["btnHeroRename", "btnHeroScan", "btnHeroManual", "btnHeroSendText", "btnHeroSendClip", "btnAddFolder", "btnOpenDownloads",
       "btnTxOpenDownloads", "btnClearTx", "hostSecurityCard", "clientNoticeCard", "setAliasRow", "setHistoryRow"]
       .forEach((id) => { $(id).hidden = true; });
     state.devices = [];
@@ -557,7 +532,7 @@
   $("btnAutoDetectAgain").onclick = async () => {
     toast("Scanning for local DirectDrop server…");
     const ok = await autoDetectDesktop("", false);
-    if (!ok) toast("No local DirectDrop server running on port 8765");
+    if (!ok) toast("No local DirectDrop server found on port 8765");
   };
 
   async function connectManualHost() {
@@ -575,7 +550,6 @@
   $("btnConnectLan").onclick = connectManualHost;
   bindEnterSubmit($("lanHostInput"), connectManualHost);
 
-  // Unified host/client state polling with disconnect recovery.
   async function pollState() {
     if (!state.connected || state.polling) return;
     state.polling = true;
@@ -592,11 +566,12 @@
       state.transfers = data.transfers || [];
       state.pendingOffers = data.pendingOffers || [];
       state.clients = data.clients || [];
+      state.recentPeers = data.recentPeers || [];
       if (data.settings) {
         state.settings = data.settings;
         state.animationsEnabled = !!data.settings.animationsEnabled;
+        if (data.settings.accent && data.settings.accent !== accentPref) applyAccent(data.settings.accent, false);
       }
-      syncMorphLoop();
       renderAll();
       checkIncomingModals();
     } catch {
@@ -604,7 +579,6 @@
       if (state.pollFailures >= 3) {
         state.connected = false;
         state.isHost = false;
-        syncMorphLoop();
         renderOfflineState(location.hostname.endsWith("github.io") || location.protocol === "file:");
       }
     } finally {
@@ -614,7 +588,7 @@
 
   setInterval(() => {
     if (state.connected && !document.hidden) pollState();
-  }, 1800);
+  }, 1500);
 
   setInterval(() => {
     if (!state.connected && !document.hidden) autoDetectDesktop("", true);
@@ -627,15 +601,16 @@
     $("platformChip").classList.toggle("offline", !onlineLan);
     $("platformChipText").textContent = `${CLIENT.label}${state.isHost ? " · Host" : " · Client"}`;
 
-    $("statusPill").className = "status-pill" + (onlineLan ? "" : " warn");
+    const pulseCls = state.animationsEnabled ? " pulse" : "";
+    $("statusPill").className = "status-pill" + (onlineLan ? "" : " warn") + pulseCls;
     $("statusText").textContent = state.scanning ? "Scanning Wi-Fi…" : (onlineLan ? "Live on Wi-Fi" : "Localhost Only");
-    $("hostModeText").textContent = `${info.os || CLIENT.os} · Port ${info.port || 8765}`;
+    $("hostModeText").textContent = `${info.os || CLIENT.os} · :${info.port || 8765}`;
 
     $("heroDeviceName").textContent = info.deviceName || "DirectDrop";
     $("heroUrlText").textContent = info.lanUrl || location.origin;
 
     const hostHidden = !state.isHost;
-    ["btnHeroRename", "btnHeroScan", "btnHeroManual", "btnHeroSendText", "btnAddFolder", "btnOpenDownloads",
+    ["btnHeroRename", "btnHeroScan", "btnHeroManual", "btnHeroSendText", "btnHeroSendClip", "btnAddFolder", "btnOpenDownloads",
       "btnTxOpenDownloads", "btnClearTx", "hostSecurityCard", "setAliasRow", "setHistoryRow"]
       .forEach((id) => { $(id).hidden = hostHidden; });
     $("clientNoticeCard").hidden = !(state.connected && !state.isHost);
@@ -664,9 +639,9 @@
       box.innerHTML = `
         <div class="empty-box">
           <div class="empty-icon">${ic("radar", "lg")}</div>
-          <strong>No nearby devices yet</strong>
+          <strong>No nearby devices</strong>
           <div class="muted">
-            Open DirectDrop on Android or another PC on the same Wi-Fi, or tap <strong>Scan Subnet</strong> if your router blocks multicast.
+            Open DirectDrop on Android or another PC on the same Wi-Fi, or click <strong>Scan Subnet</strong>.
           </div>
         </div>`;
       return;
@@ -675,13 +650,13 @@
       const devIcon = /android/i.test(d.os || "") ? "phone" : "laptop";
       const baseUrl = `http://${d.ip}:${d.port}`;
       return `
-        <div class="device-row">
+        <div class="device-row" data-drop-url="${esc(baseUrl)}" data-drop-name="${esc(d.name)}">
           <div class="device-info">
             <div class="avatar-tile">${ic(devIcon, "lg")}</div>
             <div class="device-text">
               <div class="row-title">
                 <span class="truncate">${esc(d.name)}</span>
-                ${d.trusted ? `<span class="trust-star" title="Trusted device">${ic("star", "sm")}</span>` : ""}
+                ${d.trusted ? `<span class="trust-star" title="Trusted">${ic("star", "sm")}</span>` : ""}
               </div>
               <div class="row-sub truncate">${esc(d.os || "Device")} · ${esc(d.ip)}:${d.port}</div>
             </div>
@@ -708,6 +683,19 @@
         else if (act === "trust") toggleTrustDevice(btn.dataset.id, btn.dataset.trusted !== "1");
       };
     });
+
+    if (state.isHost) {
+      box.querySelectorAll("[data-drop-url]").forEach((row) => {
+        row.ondragover = (e) => { e.preventDefault(); row.classList.add("dragover"); };
+        row.ondragleave = () => row.classList.remove("dragover");
+        row.ondrop = (e) => {
+          e.preventDefault();
+          row.classList.remove("dragover");
+          const files = Array.from(e.dataTransfer.files || []);
+          if (files.length) stageAndSendBrowserFiles(files, row.dataset.dropUrl, row.dataset.dropName);
+        };
+      });
+    }
   }
 
   function renderRootChips(force = false) {
@@ -747,13 +735,25 @@
     });
   }
 
-  // Shared folders & DirectStream media lightbox.
+  function syncSelectionBar() {
+    const n = state.selectedPaths.size;
+    $("selectionBar").hidden = n === 0;
+    $("selectionCount").textContent = `${n} selected`;
+    const ro = state.settings && state.settings.readOnly;
+    $("btnSelDelete").hidden = !!ro || !state.currentPath;
+  }
+
   async function loadFiles(vpath, query = "") {
     if (!state.connected) return;
     state.currentPath = vpath || "";
     state.searchQuery = query || "";
+    state.selectedPaths.clear();
+    syncSelectionBar();
     $("breadcrumb").textContent = state.currentPath ? `Shared Folders / ${state.currentPath.split("/").join(" / ")}` : "Shared Folders";
     $("btnUpDir").hidden = !state.currentPath;
+    const roNow = !!(state.settings && state.settings.readOnly);
+    $("btnNewSubfolder").hidden = roNow || !state.roots.length;
+    $("btnUploadFolder").hidden = roNow || !state.roots.length;
     renderRootChips(false);
 
     const qs = new URLSearchParams();
@@ -785,7 +785,7 @@
         <div class="empty-box">
           <div class="empty-icon">${ic("folder", "lg")}</div>
           <strong>No files here</strong>
-          <span class="muted">${state.isHost ? "Click Add Folder above or drop files on the Share tab." : "No matching files in this shared folder."}</span>
+          <span class="muted">${state.isHost ? "Click Add Folder or drop files on the Share tab." : "No matching files in this folder."}</span>
         </div>`;
       return;
     }
@@ -794,34 +794,87 @@
     box.innerHTML = list.map((e) => {
       const isDir = e.kind === "folder";
       const iconName = isDir ? "folder" : e.kind === "video" ? "video" : e.kind === "audio" ? "audio" : e.kind === "image" ? "image" : e.kind === "archive" ? "zip" : "file";
-      const streamable = ["video", "audio", "image"].includes(e.kind);
+      const canPreview = isPreviewableEntry(e);
+      const isMedia = ["video", "audio"].includes(e.kind);
       const dlUrl = `${state.apiBase}/api/drive/download?path=${encodeURIComponent(e.path)}`;
+      const checked = state.selectedPaths.has(e.path) ? "checked" : "";
       return `
         <div class="device-row">
-          <div class="device-info${isDir || streamable ? " clickable" : ""}" data-f-act="${isDir ? "open" : (streamable ? "stream" : "")}" data-path="${esc(e.path)}" data-kind="${esc(e.kind)}" data-name="${esc(e.name)}">
-            <div class="avatar-tile ${esc(e.kind)}">${ic(iconName, "lg")}</div>
-            <div class="device-text">
-              <div class="row-title"><span class="truncate">${esc(e.name)}</span></div>
-              <div class="row-sub">${isDir ? "Folder" : fmtBytes(e.size)}</div>
+          <div class="device-info">
+            ${state.currentPath ? `<input type="checkbox" class="file-chk" data-sel-path="${esc(e.path)}" ${checked} />` : ""}
+            <div class="device-info${isDir || canPreview ? " clickable" : ""}" data-f-act="${isDir ? "open" : (canPreview ? "stream" : "")}" data-path="${esc(e.path)}" data-kind="${esc(e.kind)}" data-name="${esc(e.name)}">
+              <div class="avatar-tile ${esc(e.kind)}">${ic(iconName, "lg")}</div>
+              <div class="device-text">
+                <div class="row-title"><span class="truncate">${esc(e.name)}</span></div>
+                <div class="row-sub">${isDir ? "Folder" : fmtBytes(e.size)}</div>
+              </div>
             </div>
           </div>
           <div class="row-actions">
-            ${streamable ? `<button class="btn tonal sm" data-f-act="stream" data-path="${esc(e.path)}" data-kind="${esc(e.kind)}" data-name="${esc(e.name)}">${ic("play", "sm")}<span>Play</span></button>` : ""}
+            ${canPreview ? `<button class="btn tonal sm" data-f-act="stream" data-path="${esc(e.path)}" data-kind="${esc(e.kind)}" data-name="${esc(e.name)}">${ic("play", "sm")}<span>${isMedia ? "Stream" : "Preview"}</span></button>` : ""}
             ${!isDir ? `<a class="btn sm" href="${dlUrl}" download>${ic("download", "sm")}<span>Save</span></a>` : ""}
-            ${(!ro && state.currentPath) ? `<button class="icon-btn" data-f-act="delete" data-path="${esc(e.path)}" data-name="${esc(e.name)}" title="Delete">${ic("trash", "sm")}</button>` : ""}
+            ${(!ro && state.currentPath) ? `<button class="icon-btn" data-f-act="rename" data-path="${esc(e.path)}" data-name="${esc(e.name)}" title="Rename">${ic("edit", "sm")}</button><button class="icon-btn" data-f-act="delete" data-path="${esc(e.path)}" data-name="${esc(e.name)}" title="Delete">${ic("trash", "sm")}</button>` : ""}
           </div>
         </div>`;
     }).join("");
+
+    box.querySelectorAll("[data-sel-path]").forEach((chk) => {
+      chk.onchange = () => {
+        if (chk.checked) state.selectedPaths.add(chk.dataset.selPath);
+        else state.selectedPaths.delete(chk.dataset.selPath);
+        syncSelectionBar();
+      };
+    });
 
     box.querySelectorAll("[data-f-act]").forEach((el) => {
       el.onclick = () => {
         const act = el.dataset.fAct;
         if (act === "open") loadFiles(el.dataset.path, "");
-        else if (act === "stream") openLightbox(el.dataset.name, el.dataset.kind, el.dataset.path);
-        else if (act === "delete") confirmDeleteFile(el.dataset.path, el.dataset.name);
+        else if (act === "stream") {
+          const url = `${state.apiBase}/api/drive/stream?path=${encodeURIComponent(el.dataset.path)}`;
+          const dl = `${state.apiBase}/api/drive/download?path=${encodeURIComponent(el.dataset.path)}`;
+          openLightbox(el.dataset.name, el.dataset.kind, url, dl);
+        } else if (act === "rename") openRenameFileDialog(el.dataset.path, el.dataset.name);
+        else if (act === "delete") confirmDeleteFiles([el.dataset.path], el.dataset.name);
       };
     });
   }
+
+  $("btnSelClear").onclick = () => {
+    state.selectedPaths.clear();
+    syncSelectionBar();
+    renderFileEntries();
+  };
+
+  $("btnSelZip").onclick = async () => {
+    const paths = Array.from(state.selectedPaths);
+    if (!paths.length) return;
+    toast(`Building ZIP (${paths.length} items)…`);
+    try {
+      const res = await apiFetch("/api/drive/zip", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ paths }),
+      });
+      if (!res.ok) return toast("Could not create ZIP");
+      const blob = await res.blob();
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "directdrop_selected.zip";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+    } catch {
+      toast("ZIP download failed");
+    }
+  };
+
+  $("btnSelDelete").onclick = () => {
+    const paths = Array.from(state.selectedPaths);
+    if (!paths.length) return;
+    confirmDeleteFiles(paths, `${paths.length} selected item(s)`);
+  };
 
   $("typeFilterChips").querySelectorAll(".chip").forEach((c) => {
     c.onclick = () => {
@@ -835,7 +888,7 @@
     const v = $("searchInput").value.trim();
     $("btnClearSearch").hidden = !v;
     clearTimeout(loadFiles._st);
-    loadFiles._st = setTimeout(() => loadFiles(state.currentPath, v), 260);
+    loadFiles._st = setTimeout(() => loadFiles(state.currentPath, v), 240);
   };
   $("btnClearSearch").onclick = () => {
     $("searchInput").value = "";
@@ -853,10 +906,10 @@
     window.location.href = `${state.apiBase}/api/drive/zip?path=${encodeURIComponent(state.currentPath)}`;
   };
 
-  function confirmDeleteFile(vpath, name) {
+  function confirmDeleteFiles(vpaths, label) {
     openDialog(`
-      <h3>Delete item?</h3>
-      <div class="muted">Permanently delete <strong>${esc(name)}</strong> from your shared folder?</div>
+      <h3>Delete ${esc(label)}?</h3>
+      <div class="muted">This permanently deletes the selected item(s) from disk.</div>
       <div class="dialog-actions">
         <button class="btn" id="dlgCancel">Cancel</button>
         <button class="btn danger" id="dlgConfirm">Delete</button>
@@ -868,14 +921,105 @@
       const res = await apiFetch("/api/drive/delete", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ paths: [vpath] }),
+        body: JSON.stringify({ paths: vpaths }),
       });
-      if (res.ok) { toast("Deleted " + name); loadFiles(state.currentPath, state.searchQuery); }
-      else toast("Could not delete item");
+      if (res.ok) {
+        toast("Deleted " + label);
+        loadFiles(state.currentPath, state.searchQuery);
+      } else {
+        toast("Could not delete item(s)");
+      }
     };
   }
 
-  // Transfers tab.
+  function openRenameFileDialog(vpath, currentName) {
+    openDialog(`
+      <h3>Rename Item</h3>
+      <input class="m3-input" type="text" id="dlgRenameIn" value="${esc(currentName)}" />
+      <div class="dialog-actions">
+        <button class="btn" id="dlgCancel">Cancel</button>
+        <button class="btn primary" id="dlgSave">Rename</button>
+      </div>
+    `);
+    const submit = async () => {
+      const next = $("dlgRenameIn").value.trim();
+      if (!next || next === currentName) return closeDialog();
+      closeDialog();
+      const res = await apiFetch("/api/drive/rename", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: vpath, newName: next }),
+      });
+      if (res.ok) { toast("Renamed to " + next); loadFiles(state.currentPath, state.searchQuery); }
+      else {
+        const err = await res.json().catch(() => ({}));
+        toast(err.message || "Could not rename item");
+      }
+    };
+    $("dlgCancel").onclick = closeDialog;
+    $("dlgSave").onclick = submit;
+    bindEnterSubmit($("dlgRenameIn"), submit);
+  }
+
+  $("btnNewSubfolder").onclick = () => {
+    if (!state.connected) return;
+    openDialog(`
+      <h3>New Folder</h3>
+      <input class="m3-input" type="text" id="dlgMkdirIn" placeholder="Folder name" />
+      <div class="dialog-actions">
+        <button class="btn" id="dlgCancel">Cancel</button>
+        <button class="btn primary" id="dlgCreate">Create</button>
+      </div>
+    `);
+    const submit = async () => {
+      const name = $("dlgMkdirIn").value.trim();
+      if (!name) return;
+      closeDialog();
+      const res = await apiFetch("/api/drive/mkdir", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: state.currentPath, name }),
+      });
+      if (res.ok) { toast("Created folder " + name); loadFiles(state.currentPath, state.searchQuery); }
+      else {
+        const err = await res.json().catch(() => ({}));
+        toast(err.message || "Could not create folder");
+      }
+    };
+    $("dlgCancel").onclick = closeDialog;
+    $("dlgCreate").onclick = submit;
+    bindEnterSubmit($("dlgMkdirIn"), submit);
+  };
+
+  $("btnUploadFolder").onclick = () => {
+    $("uploadFolderInput").value = "";
+    $("uploadFolderInput").click();
+  };
+  $("uploadFolderInput").onchange = async () => {
+    const arr = Array.from($("uploadFolderInput").files || []);
+    $("uploadFolderInput").value = "";
+    if (!arr.length || !state.connected) return;
+    toast(`Uploading folder (${arr.length} files)…`);
+    let okCount = 0;
+    for (const f of arr) {
+      const rel = f.webkitRelativePath || f.name;
+      const res = await apiFetch(`/api/drive/upload?path=${encodeURIComponent(state.currentPath)}&name=${encodeURIComponent(rel)}`, {
+        method: "POST",
+        body: f,
+      });
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        toast(err.message || ("Upload failed: " + rel));
+        break;
+      }
+      okCount++;
+    }
+    if (okCount) {
+      toast(`Uploaded ${okCount} file(s)`);
+      loadFiles(state.currentPath, state.searchQuery);
+    }
+  };
+
   function renderTransfers(force = false) {
     const sig = JSON.stringify({ c: state.connected, h: state.isHost, t: state.transfers });
     if (!force && sig === state.sig.transfers) return;
@@ -888,7 +1032,7 @@
         <div class="empty-box">
           <div class="empty-icon">${ic("swap_vert", "lg")}</div>
           <strong>Host-Only Transfer Log</strong>
-          <span class="muted">Use the Share tab to upload files or the Files tab to download and stream from this host.</span>
+          <span class="muted">Use Share to upload or Files to download and stream from this host.</span>
         </div>`;
       return;
     }
@@ -897,15 +1041,22 @@
         <div class="empty-box">
           <div class="empty-icon">${ic("swap_vert", "lg")}</div>
           <strong>No transfers yet</strong>
-          <span class="muted">Send files or text from the Share tab, or receive directly from DirectDrop Android.</span>
+          <span class="muted">Send files or text from Share, or receive from DirectDrop Android.</span>
         </div>`;
       return;
     }
 
     box.innerHTML = state.transfers.map((t) => {
       const isOut = t.direction === "OUTGOING";
-      const pillCls = t.state === "DONE" ? "done" : (t.state === "TRANSFERRING" || t.state === "PENDING_APPROVAL") ? "active" : "fail";
+      const isActive = t.state === "TRANSFERRING";
+      const pillCls = t.state === "DONE" ? "done" : (isActive || t.state === "PENDING_APPROVAL") ? "active" : "fail";
       const spd = t.speedBps > 0 ? ` · ${fmtSpeed(t.speedBps)}` : "";
+      const eta = isActive ? fmtEta(t.totalBytes - t.transferredBytes, t.speedBps) : "";
+      const etaStr = eta ? ` · ${eta}` : "";
+      const szStr = (isActive && t.transferredBytes > 0 && t.transferredBytes < t.totalBytes)
+        ? `${fmtBytes(t.transferredBytes)} / ${fmtBytes(t.totalBytes)}`
+        : fmtBytes(t.totalBytes);
+      const foundUrl = t.receivedText ? extractFirstUrl(t.receivedText) : "";
       return `
         <div class="tx-card">
           <div class="tx-head">
@@ -913,21 +1064,23 @@
               <div class="avatar-tile">${ic(isOut ? "arrow_up" : "arrow_down")}</div>
               <div class="device-text">
                 <div class="row-title"><span class="truncate">${esc(t.title)}</span></div>
-                <div class="row-sub truncate">${isOut ? "To" : "From"} ${esc(t.peerName)} · ${fmtBytes(t.totalBytes)}${spd}</div>
+                <div class="row-sub truncate">${isOut ? "To" : "From"} ${esc(t.peerName)} · ${szStr}${spd}${etaStr}</div>
               </div>
             </div>
             <span class="tx-pill ${pillCls}">${esc(t.state.replace("_", " "))}</span>
           </div>
-          ${t.state === "TRANSFERRING" ? `
+          ${isActive ? `
             <div class="progress-track"><div class="progress-fill" style="width:${t.percent}%;"></div></div>
           ` : ""}
           <div class="muted small">${esc(t.message)}</div>
           ${t.receivedText ? `<div class="tx-text-box">${esc(t.receivedText)}</div>` : ""}
           <div class="row-actions end">
-            ${(t.state === "TRANSFERRING" || t.state === "PENDING_APPROVAL") ? `<button class="btn danger sm" data-tx-act="cancel" data-id="${esc(t.id)}">Cancel</button>` : ""}
+            ${(isActive || t.state === "PENDING_APPROVAL") ? `<button class="btn danger sm" data-tx-act="cancel" data-id="${esc(t.id)}">Cancel</button>` : ""}
             ${t.pinRequired ? `<button class="btn primary sm" data-tx-act="pin" data-id="${esc(t.id)}" data-peer="${esc(t.peerName)}">Enter PIN</button>` : ""}
-            ${t.receivedText ? `<button class="btn tonal sm" data-tx-act="copy-text" data-txt="${esc(t.receivedText)}">${ic("copy", "sm")}<span>Copy Text</span></button>` : ""}
-            ${(t.lastSavedPath && state.isHost) ? `<button class="btn tonal sm" data-tx-act="open" data-path="${esc(t.lastSavedPath)}">${ic("open_new", "sm")}<span>Open File</span></button>` : ""}
+            ${(!t.pinRequired && t.canRetry) ? `<button class="btn primary sm" data-tx-act="retry" data-id="${esc(t.id)}">${ic("refresh", "sm")}<span>Retry</span></button>` : ""}
+            ${foundUrl ? `<a class="btn tonal sm" href="${esc(foundUrl)}" target="_blank" rel="noopener">${ic("open_new", "sm")}<span>Open Link</span></a>` : ""}
+            ${t.receivedText ? `<button class="btn tonal sm" data-tx-act="copy-text" data-txt="${esc(t.receivedText)}">${ic("copy", "sm")}<span>Copy</span></button>` : ""}
+            ${(t.lastSavedPath && state.isHost) ? `<button class="btn tonal sm" data-tx-act="open" data-path="${esc(t.lastSavedPath)}">${ic("open_new", "sm")}<span>Open</span></button>` : ""}
           </div>
         </div>`;
     }).join("");
@@ -937,6 +1090,9 @@
         const act = b.dataset.txAct;
         if (act === "cancel") {
           await apiFetch("/api/v1/transfers/cancel", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: b.dataset.id }) });
+          pollState();
+        } else if (act === "retry") {
+          await apiFetch("/api/v1/transfers/retry", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: b.dataset.id }) });
           pollState();
         } else if (act === "pin") {
           openPinDialog(b.dataset.id, b.dataset.peer);
@@ -949,7 +1105,6 @@
     });
   }
 
-  // Incoming offer & PIN prompt triggers.
   function checkIncomingModals() {
     if (!state.isHost || $("dialogBackdrop").classList.contains("open")) return;
     for (const offer of state.pendingOffers) {
@@ -1037,7 +1192,6 @@
     const submitPin = async () => {
       const pin = $("pinPromptInput").value.trim();
       if (!pin) return;
-      // Clear guard so an incorrect PIN can trigger a fresh prompt.
       state.shownPinIds.delete(transferId);
       closeDialog();
       await apiFetch("/api/v1/transfers/retry-pin", {
@@ -1053,19 +1207,42 @@
     bindEnterSubmit($("pinPromptInput"), submitPin);
   }
 
-  // Peer file & text sending.
-  function triggerPeerFileSend(baseUrl, peerName) {
+  // Prefer native OS file picker on host for zero-copy streaming; fall back to browser file input.
+  async function triggerPeerFileSend(baseUrl, peerName) {
+    if (state.isHost) {
+      try {
+        const res = await apiFetch("/api/v1/host/pick-files", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ title: `Send Files to ${peerName}` }),
+        });
+        if (res.ok) {
+          const data = await res.json();
+          if (data.ok && Array.isArray(data.paths) && data.paths.length) {
+            const sendRes = await apiFetch("/api/v1/send-local", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ peerBaseUrl: baseUrl, peerName, paths: data.paths }),
+            });
+            if (sendRes.ok) {
+              switchTab("transfers");
+              pollState();
+            } else {
+              toast("Could not start transfer");
+            }
+            return;
+          }
+          return;
+        }
+      } catch {}
+    }
     state.pendingSendPeer = { baseUrl, peerName };
     $("peerSendFileInput").value = "";
     $("peerSendFileInput").click();
   }
 
-  $("peerSendFileInput").onchange = async () => {
-    const files = Array.from($("peerSendFileInput").files || []);
-    const peer = state.pendingSendPeer;
-    $("peerSendFileInput").value = "";
-    if (!files.length || !peer) return;
-    toast(`Preparing ${files.length} file(s) for ${peer.peerName}…`);
+  async function stageAndSendBrowserFiles(files, baseUrl, peerName) {
+    toast(`Preparing ${files.length} file(s) for ${peerName}…`);
     const stagedPaths = [];
     for (const f of files) {
       const res = await apiFetch(`/api/v1/send-stage?name=${encodeURIComponent(f.name)}`, {
@@ -1081,8 +1258,8 @@
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        peerBaseUrl: peer.baseUrl,
-        peerName: peer.peerName,
+        peerBaseUrl: baseUrl,
+        peerName,
         paths: stagedPaths,
         cleanupPaths: stagedPaths,
       }),
@@ -1093,13 +1270,21 @@
     } else {
       toast("Could not start transfer");
     }
+  }
+
+  $("peerSendFileInput").onchange = async () => {
+    const files = Array.from($("peerSendFileInput").files || []);
+    const peer = state.pendingSendPeer;
+    $("peerSendFileInput").value = "";
+    if (!files.length || !peer) return;
+    await stageAndSendBrowserFiles(files, peer.baseUrl, peer.peerName);
   };
 
-  function openSendTextDialog(presetUrl = "", presetName = "") {
+  function openSendTextDialog(presetUrl = "", presetName = "", presetText = "") {
     openDialog(`
       <h3>Send Text or Link</h3>
       ${!presetUrl ? `<input class="m3-input" type="text" id="dlgTextPeer" placeholder="Peer IP (e.g. 192.168.1.25:8765)" />` : `<div class="muted">Recipient: <strong>${esc(presetName)}</strong></div>`}
-      <textarea class="m3-textarea" id="dlgTextBody" placeholder="Paste link or message…"></textarea>
+      <textarea class="m3-textarea" id="dlgTextBody" placeholder="Paste link or message…">${esc(presetText)}</textarea>
       <div class="dialog-actions">
         <button class="btn" id="dlgCancel">Cancel</button>
         <button class="btn primary" id="dlgSend">${ic("send", "sm")}<span>Send</span></button>
@@ -1122,16 +1307,27 @@
   }
 
   function openManualSendDialog() {
+    const recHtml = state.recentPeers.length ? `
+      <div class="recent-peers-wrap">
+        <div class="muted small">Recent devices</div>
+        <div class="chips-row">
+          ${state.recentPeers.map((p) => `<button class="chip" data-rec-url="${esc(p.url)}" data-rec-name="${esc(p.name)}">${esc(p.name)}</button>`).join("")}
+        </div>
+      </div>` : "";
     openDialog(`
       <h3>Send to Manual IP</h3>
       <div class="muted">Enter the target device's DirectDrop LAN address.</div>
       <input class="m3-input" type="text" id="dlgManualIp" placeholder="192.168.1.25:8765" />
+      ${recHtml}
       <div class="dialog-actions">
         <button class="btn" id="dlgCancel">Cancel</button>
         <button class="btn tonal" id="dlgManualText">Send Text</button>
         <button class="btn primary" id="dlgManualFiles">Pick Files</button>
       </div>
     `);
+    $("dialogBox").querySelectorAll("[data-rec-url]").forEach((b) => {
+      b.onclick = () => { $("dlgManualIp").value = b.dataset.recUrl; };
+    });
     const pickFiles = () => {
       const u = parsePeerBaseUrl($("dlgManualIp").value);
       if (!u) return;
@@ -1149,7 +1345,6 @@
     };
   }
 
-  // Remote peer shared folder browser.
   function openRemoteBrowserDialog(baseUrl, peerName) {
     let remPath = "";
     let remPw = "";
@@ -1207,24 +1402,40 @@
         listEl.innerHTML = `<div class="empty-box"><span class="muted">Folder is empty.</span></div>`;
         return;
       }
-      listEl.innerHTML = entries.map((e, i) => `
-        <div class="device-row">
-          <div class="device-info">
-            <div class="avatar-tile ${esc(e.kind)}">${ic(e.kind === "folder" ? "folder" : "file")}</div>
-            <div class="device-text">
-              <div class="row-title"><span class="truncate">${esc(e.name)}</span></div>
-              <div class="row-sub">${e.kind === "folder" ? "Folder" : fmtBytes(e.size)}</div>
+      listEl.innerHTML = entries.map((e, i) => {
+        const isDir = e.kind === "folder";
+        const canStream = isPreviewableEntry(e);
+        const isMedia = ["video", "audio"].includes(e.kind);
+        const iconName = isDir ? "folder" : e.kind === "video" ? "video" : e.kind === "audio" ? "audio" : e.kind === "image" ? "image" : e.kind === "archive" ? "zip" : "file";
+        return `
+          <div class="device-row">
+            <div class="device-info${isDir || canStream ? " clickable" : ""}" ${isDir ? `data-rem-open="${esc(e.path)}"` : (canStream ? `data-rem-stream="${i}"` : "")}>
+              <div class="avatar-tile ${esc(e.kind)}">${ic(iconName)}</div>
+              <div class="device-text">
+                <div class="row-title"><span class="truncate">${esc(e.name)}</span></div>
+                <div class="row-sub">${isDir ? "Folder" : fmtBytes(e.size)}</div>
+              </div>
             </div>
-          </div>
-          <div class="row-actions">
-            ${e.kind === "folder"
-              ? `<button class="btn tonal sm" data-rem-open="${esc(e.path)}">Open</button>`
-              : `<button class="btn primary sm" data-rem-dl="${i}">${ic("download", "sm")}<span>Download</span></button>`}
-          </div>
-        </div>`).join("");
+            <div class="row-actions">
+              ${isDir
+                ? `<button class="btn tonal sm" data-rem-open="${esc(e.path)}">Open</button>`
+                : `${canStream ? `<button class="btn tonal sm" data-rem-stream="${i}">${ic("play", "sm")}<span>${isMedia ? "Stream" : "Preview"}</span></button>` : ""}
+                   <button class="btn primary sm" data-rem-dl="${i}">${ic("download", "sm")}<span>Download</span></button>`}
+            </div>
+          </div>`;
+      }).join("");
 
       listEl.querySelectorAll("[data-rem-open]").forEach((b) => {
         b.onclick = () => { remPath = b.dataset.remOpen; renderRemote(); };
+      });
+      listEl.querySelectorAll("[data-rem-stream]").forEach((b) => {
+        b.onclick = () => {
+          const entry = entries[Number(b.dataset.remStream)];
+          const sq = new URLSearchParams({ baseUrl, path: entry.path });
+          if (remPw) sq.set("password", remPw);
+          const streamUrl = `${state.apiBase}/api/v1/remote/stream?${sq.toString()}`;
+          openLightbox(`${entry.name} · ${peerName}`, entry.kind, streamUrl, streamUrl);
+        };
       });
       listEl.querySelectorAll("[data-rem-dl]").forEach((b) => {
         b.onclick = async () => {
@@ -1243,7 +1454,6 @@
     renderRemote();
   }
 
-  // QR pairing modal.
   async function openQrDialog() {
     const url = (state.info && state.info.lanUrl) || location.href;
     let svg = "";
@@ -1269,7 +1479,6 @@
     $("qrDone").onclick = closeDialog;
   }
 
-  // Settings tab sync.
   function renderSettings() {
     const s = state.settings;
     if (!s) return;
@@ -1283,14 +1492,10 @@
     $("qsSegmented").querySelectorAll(".seg-btn").forEach((b) => {
       b.classList.toggle("active", b.dataset.qs === s.quickSaveMode);
     });
-    $("pinStatusDesc").textContent = s.hasReceivePin
-      ? "PIN enabled"
-      : "Require a PIN before accepting transfers (inspired by LocalSend)";
+    $("pinStatusDesc").textContent = s.hasReceivePin ? "PIN enabled" : "Require a PIN for incoming transfers";
     $("btnClearPin").hidden = !s.hasReceivePin;
 
-    $("pwStatusDesc").textContent = s.hasDrivePassword
-      ? "Password active — LAN browsers & curl must authenticate"
-      : "Require password for LAN browsers & curl";
+    $("pwStatusDesc").textContent = s.hasDrivePassword ? "Password active" : "Protect shared folders on LAN";
     $("btnClearDrivePw").hidden = !s.hasDrivePassword;
 
     const clSig = JSON.stringify(state.clients);
@@ -1337,7 +1542,6 @@
       const d = await res.json();
       state.settings = d.settings;
       state.animationsEnabled = !!d.settings.animationsEnabled;
-      syncMorphLoop();
       await pollState();
     }
   }
@@ -1374,7 +1578,6 @@
 
   $("swAnimations").onchange = () => {
     state.animationsEnabled = $("swAnimations").checked;
-    syncMorphLoop();
     updateSettings({ animationsEnabled: $("swAnimations").checked });
   };
   $("swHistory").onchange = () => updateSettings({ saveHistory: $("swHistory").checked });
@@ -1387,8 +1590,8 @@
   $("btnSetPin").onclick = () => {
     openDialog(`
       <h3>Set Receive PIN</h3>
-      <div class="muted">Senders must enter this PIN before transferring files (inspired by LocalSend).</div>
-      <input class="m3-input" type="password" id="dlgPinIn" placeholder="Enter PIN (e.g. 2468)" />
+      <div class="muted">Senders must enter this PIN before transferring files.</div>
+      <input class="m3-input" type="password" id="dlgPinIn" placeholder="Enter PIN" />
       <div class="dialog-actions">
         <button class="btn" id="dlgCancel">Cancel</button>
         <button class="btn primary" id="dlgSave">Save PIN</button>
@@ -1479,7 +1682,6 @@
     }
   };
 
-  // Quick upload dropzone & clipboard paste.
   const dz = $("dropzone"), qi = $("quickUploadInput");
   dz.onclick = () => qi.click();
   dz.onkeydown = (e) => {
@@ -1529,15 +1731,70 @@
   $("btnSavePaste").onclick = savePaste;
   bindEnterSubmit($("pasteInput"), savePaste);
 
-  // DirectStream media lightbox.
-  function openLightbox(name, kind, vpath) {
-    const url = `${state.apiBase}/api/drive/stream?path=${encodeURIComponent(vpath)}`;
-    $("lbTitle").textContent = name;
+  // DirectStream & inline preview lightbox (local and remote peers).
+  async function openLightbox(title, kind, streamUrl, downloadUrl) {
+    $("lbTitle").textContent = title;
+    const dlBtn = $("lbDlBtn");
+    if (downloadUrl) {
+      dlBtn.href = downloadUrl;
+      dlBtn.hidden = false;
+    } else {
+      dlBtn.hidden = true;
+    }
     const body = $("lbBody");
-    if (kind === "video") body.innerHTML = `<video src="${url}" controls autoplay playsinline></video>`;
-    else if (kind === "audio") body.innerHTML = `<audio src="${url}" controls autoplay></audio>`;
-    else body.innerHTML = `<img src="${url}" alt="${esc(name)}" />`;
+    const mode = previewMode(title.split(" · ")[0], kind);
+    body.innerHTML = "";
     $("lightbox").classList.add("open");
+
+    const showErr = (msg) => {
+      body.innerHTML = `
+        <div class="lb-error">
+          <strong>${esc(msg)}</strong>
+          ${downloadUrl ? `<a class="btn primary" href="${esc(downloadUrl)}" download>${ic("download", "sm")}<span>Download File</span></a>` : ""}
+        </div>`;
+    };
+
+    if (mode === "video") {
+      const v = document.createElement("video");
+      v.controls = true;
+      v.autoplay = true;
+      v.playsInline = true;
+      v.preload = "metadata";
+      v.src = streamUrl;
+      v.onerror = () => showErr("Browser could not play this video codec or stream.");
+      body.appendChild(v);
+    } else if (mode === "audio") {
+      const a = document.createElement("audio");
+      a.controls = true;
+      a.autoplay = true;
+      a.preload = "metadata";
+      a.src = streamUrl;
+      a.onerror = () => showErr("Browser could not play this audio stream.");
+      body.appendChild(a);
+    } else if (mode === "image") {
+      const img = document.createElement("img");
+      img.alt = title;
+      img.src = streamUrl;
+      img.onerror = () => showErr("Could not load image preview.");
+      body.appendChild(img);
+    } else if (mode === "pdf") {
+      const f = document.createElement("iframe");
+      f.className = "lb-pdf";
+      f.src = streamUrl;
+      body.appendChild(f);
+    } else {
+      const pre = document.createElement("pre");
+      pre.className = "lb-text";
+      pre.textContent = "Loading…";
+      body.appendChild(pre);
+      try {
+        const r = await fetch(streamUrl, { headers: { Range: "bytes=0-262143" } });
+        if (!r.ok && r.status !== 206) throw new Error("HTTP " + r.status);
+        pre.textContent = await r.text();
+      } catch {
+        showErr("Could not load text preview.");
+      }
+    }
   }
 
   function closeLightbox() {
@@ -1572,6 +1829,24 @@
   $("btnRefreshDevices").onclick = () => pollState();
   $("btnHeroManual").onclick = openManualSendDialog;
   $("btnHeroSendText").onclick = () => openSendTextDialog();
+  $("btnHeroSendClip").onclick = async () => {
+    let clip = "";
+    try { clip = (await navigator.clipboard.readText() || "").trim(); } catch {}
+    if (!clip) { toast("Clipboard empty or blocked — paste manually"); openSendTextDialog(); return; }
+    if (state.devices.length === 1) {
+      const d = state.devices[0];
+      const base = `http://${d.ip}:${d.port}`;
+      const res = await apiFetch("/api/v1/send-text", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ peerBaseUrl: base, peerName: d.name, text: clip }),
+      });
+      if (res.ok) { toast(`Sent clipboard to ${d.name}`); switchTab("transfers"); pollState(); }
+      else toast("Failed to send clipboard");
+    } else {
+      openSendTextDialog("", "", clip);
+    }
+  };
   $("btnClearTx").onclick = async () => { await apiFetch("/api/v1/transfers/clear", { method: "POST" }); pollState(); };
   const openDl = () => apiFetch("/api/v1/host/open", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({}) });
   $("btnOpenDownloads").onclick = openDl;

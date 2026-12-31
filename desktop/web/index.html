@@ -14,11 +14,11 @@
       <div class="desktop-only-icon" id="desktopOnlyIcon"></div>
       <h1>DirectDrop PC is for Desktop Only</h1>
       <div class="muted" id="desktopOnlyMsg">
-        This web interface is built exclusively for Windows, Linux, and macOS desktops. Use the native Android app on mobile devices.
+        This interface runs on Windows, Linux, and macOS desktops. Use the native Android app on mobile devices.
       </div>
       <div class="desktop-only-actions">
         <a class="btn primary" href="https://github.com/MGXARNAB/DirectDrop/releases/latest" target="_blank" rel="noopener">Download Android App</a>
-        <a class="btn tonal" href="https://github.com/MGXARNAB/DirectDrop" target="_blank" rel="noopener">View Repository on GitHub</a>
+        <a class="btn tonal" href="https://github.com/MGXARNAB/DirectDrop" target="_blank" rel="noopener">View on GitHub</a>
       </div>
     </div>
   </section>
@@ -43,8 +43,8 @@
         <span>Settings</span>
       </button>
       <div class="rail-spacer"></div>
-      <button class="rail-foot-btn" id="railInfoBtn" title="About &amp; Credits"></button>
-      <button class="rail-foot-btn" id="railFsBtn" title="Toggle Fullscreen (F11)"></button>
+      <button class="rail-foot-btn" id="railInfoBtn" title="About"></button>
+      <button class="rail-foot-btn" id="railFsBtn" title="Fullscreen (F11)"></button>
       <button class="rail-foot-btn" id="railThemeBtn" title="Toggle Theme"></button>
     </aside>
 
@@ -58,10 +58,7 @@
           </span>
         </div>
         <div class="app-bar-actions">
-          <button class="icon-btn" id="btnTopQr" title="Show Pairing QR"></button>
-          <button class="icon-btn" id="btnTopInfo" title="About &amp; Credits"></button>
-          <button class="icon-btn" id="btnTopFs" title="Fullscreen (F11)"></button>
-          <button class="icon-btn" id="btnTopTheme" title="Toggle Theme"></button>
+          <button class="icon-btn tonal" id="btnTopQr" title="Pairing QR"></button>
         </div>
       </header>
 
@@ -71,7 +68,7 @@
           <button class="btn tonal sm" id="btnAutoDetectAgain"></button>
         </div>
         <div class="muted" id="connectDesc">
-          Run <code>python3 desktop/run.py</code> on your PC (auto-detected on port 8765), or enter a DirectDrop LAN address below.
+          Start <code>python3 desktop/run.py</code> on this PC or enter a DirectDrop LAN address.
         </div>
         <div class="inline-form">
           <input class="m3-input" type="text" id="lanHostInput" placeholder="http://192.168.1.10:8765" />
@@ -83,14 +80,10 @@
         <div class="hero-card">
           <div class="hero-top">
             <div class="status-pill warn" id="statusPill">
-              <svg class="morph" viewBox="-1.15 -1.15 2.3 2.3" aria-hidden="true">
-                <path id="morphPath" fill="currentColor" d="M 0 -0.5 A 0.5 0.5 0 1 0 0.001 -0.5 Z"></path>
-              </svg>
+              <span class="live-dot" id="statusDot"></span>
               <span id="statusText">Checking Wi-Fi…</span>
             </div>
-            <div class="status-pill compact" id="hostModePill">
-              <span id="hostModeText">Detecting desktop…</span>
-            </div>
+            <span class="hero-meta" id="hostModeText">Desktop</span>
           </div>
 
           <div class="hero-main">
@@ -110,6 +103,7 @@
               <button class="btn hero-primary" id="btnHeroScan"></button>
               <button class="btn hero-btn" id="btnHeroManual"></button>
               <button class="btn hero-btn" id="btnHeroSendText"></button>
+              <button class="btn hero-btn" id="btnHeroSendClip"></button>
             </div>
           </div>
         </div>
@@ -132,12 +126,12 @@
             </div>
             <div class="dropzone" id="dropzone" tabindex="0" role="button" aria-label="Upload files to shared folder">
               <div class="empty-icon" id="dropIcon"></div>
-              <strong class="drop-title">Drop files here or click to upload</strong>
-              <span class="muted">Uploads directly to the active shared folder</span>
+              <strong class="drop-title">Drop files or click to upload</strong>
+              <span class="muted">Saves into active shared folder (or drop onto a device to send directly)</span>
               <input type="file" id="quickUploadInput" multiple hidden />
             </div>
             <div class="inline-form compact">
-              <input class="m3-input" type="text" id="pasteInput" placeholder="Paste text or link to save on host…" />
+              <input class="m3-input" type="text" id="pasteInput" placeholder="Paste text or link…" />
               <button class="btn tonal" id="btnSavePaste"></button>
             </div>
           </div>
@@ -150,6 +144,8 @@
             <div class="chips-row" id="rootsChips"></div>
             <div class="row-actions">
               <button class="btn tonal sm" id="btnAddFolder" hidden></button>
+              <button class="btn sm" id="btnNewSubfolder" hidden></button>
+              <button class="btn sm" id="btnUploadFolder" hidden></button>
               <button class="btn sm" id="btnOpenDownloads" hidden></button>
               <button class="btn sm" id="btnZipFolder"></button>
               <button class="icon-btn tonal" id="btnFilesRefresh" title="Refresh"></button>
@@ -159,7 +155,7 @@
           <div class="files-toolbar">
             <div class="search-pill">
               <span id="searchIconWrap" class="search-icon"></span>
-              <input type="text" id="searchInput" placeholder="Search files across shared folders…" />
+              <input type="text" id="searchInput" placeholder="Search files…" />
               <button class="mini-pill-btn" id="btnClearSearch" hidden title="Clear"></button>
             </div>
             <div class="chips-row" id="typeFilterChips">
@@ -168,6 +164,15 @@
               <button class="chip" data-filter="audio">Audio</button>
               <button class="chip" data-filter="image">Images</button>
               <button class="chip" data-filter="doc">Docs</button>
+            </div>
+          </div>
+
+          <div class="selection-bar" id="selectionBar" hidden>
+            <span class="selection-count" id="selectionCount">0 selected</span>
+            <div class="row-actions">
+              <button class="btn tonal sm" id="btnSelZip"></button>
+              <button class="btn danger sm" id="btnSelDelete"></button>
+              <button class="btn sm" id="btnSelClear">Clear</button>
             </div>
           </div>
 
@@ -203,7 +208,7 @@
             <div class="setting-row" id="setAliasRow">
               <div class="setting-grow">
                 <div class="setting-label">Device Name</div>
-                <div class="setting-desc">Visible to Android &amp; PC devices on Wi-Fi</div>
+                <div class="setting-desc">Shown to nearby devices on Wi-Fi</div>
                 <div class="inline-form compact">
                   <input class="m3-input" type="text" id="setAliasInput" placeholder="Device name" />
                   <button class="btn tonal sm" id="btnSaveAlias">Save</button>
@@ -213,7 +218,7 @@
             <div class="setting-row">
               <div>
                 <div class="setting-label">Theme</div>
-                <div class="setting-desc">Light, dark, or system default</div>
+                <div class="setting-desc">Light, dark, or system</div>
               </div>
               <div class="segmented" id="themeSegmented">
                 <button class="seg-btn" data-theme-opt="light">Light</button>
@@ -223,8 +228,22 @@
             </div>
             <div class="setting-row">
               <div>
-                <div class="setting-label">Status Animation</div>
-                <div class="setting-desc">Animated morphing status indicator</div>
+                <div class="setting-label">Accent Color</div>
+                <div class="setting-desc">Match your device palette</div>
+              </div>
+              <div class="accent-swatches" id="accentSwatches">
+                <button class="accent-swatch" data-accent-opt="blue" title="Blue" aria-label="Blue"></button>
+                <button class="accent-swatch" data-accent-opt="rose" title="Rose" aria-label="Rose"></button>
+                <button class="accent-swatch" data-accent-opt="sage" title="Sage" aria-label="Sage"></button>
+                <button class="accent-swatch" data-accent-opt="violet" title="Violet" aria-label="Violet"></button>
+                <button class="accent-swatch" data-accent-opt="amber" title="Amber" aria-label="Amber"></button>
+                <button class="accent-swatch" data-accent-opt="cyan" title="Cyan" aria-label="Cyan"></button>
+              </div>
+            </div>
+            <div class="setting-row">
+              <div>
+                <div class="setting-label">Status Motion</div>
+                <div class="setting-desc">Live indicator pulse</div>
               </div>
               <label class="m3-switch">
                 <input type="checkbox" id="swAnimations" checked />
@@ -234,14 +253,14 @@
             <div class="setting-row">
               <div>
                 <div class="setting-label">Fullscreen</div>
-                <div class="setting-desc">Hide browser chrome (F11)</div>
+                <div class="setting-desc">Toggle window chrome (F11)</div>
               </div>
               <button class="btn tonal sm" id="btnSetFullscreen"></button>
             </div>
             <div class="setting-row" id="setHistoryRow">
               <div>
-                <div class="setting-label">Save Transfer History</div>
-                <div class="setting-desc">Remember completed transfers on this device</div>
+                <div class="setting-label">Transfer History</div>
+                <div class="setting-desc">Keep completed transfers</div>
               </div>
               <label class="m3-switch">
                 <input type="checkbox" id="swHistory" checked />
@@ -251,10 +270,10 @@
           </div>
 
           <div class="m3-card" id="hostSecurityCard">
-            <h2 class="section-title">Receiving &amp; Local Security</h2>
+            <h2 class="section-title">Receiving &amp; Security</h2>
             <div class="setting-row">
               <div>
-                <div class="setting-label">Quick Save Mode</div>
+                <div class="setting-label">Quick Save</div>
                 <div class="setting-desc">Auto-accept incoming transfers</div>
               </div>
               <div class="segmented" id="qsSegmented">
@@ -265,8 +284,8 @@
             </div>
             <div class="setting-row">
               <div>
-                <div class="setting-label">Receive PIN / Passcode</div>
-                <div class="setting-desc" id="pinStatusDesc">Require a PIN before accepting transfers (inspired by LocalSend)</div>
+                <div class="setting-label">Receive PIN</div>
+                <div class="setting-desc" id="pinStatusDesc">Require a PIN for incoming transfers</div>
               </div>
               <div class="row-actions">
                 <button class="btn tonal sm" id="btnSetPin">Set PIN</button>
@@ -276,7 +295,7 @@
             <div class="setting-row">
               <div>
                 <div class="setting-label">Shared Folder Password</div>
-                <div class="setting-desc" id="pwStatusDesc">Require password for LAN browsers &amp; curl</div>
+                <div class="setting-desc" id="pwStatusDesc">Protect shared folders on LAN</div>
               </div>
               <div class="row-actions">
                 <button class="btn tonal sm" id="btnSetDrivePw">Set Password</button>
@@ -285,8 +304,8 @@
             </div>
             <div class="setting-row">
               <div>
-                <div class="setting-label">Read-Only Shared Folders</div>
-                <div class="setting-desc">Block uploads, clipboard pastes, and deletes</div>
+                <div class="setting-label">Read-Only Folders</div>
+                <div class="setting-desc">Block uploads, pastes, and deletes</div>
               </div>
               <label class="m3-switch">
                 <input type="checkbox" id="swReadOnly" />
@@ -296,7 +315,7 @@
             <div class="setting-row">
               <div>
                 <div class="setting-label">IP Approval</div>
-                <div class="setting-desc">Manually allow or block LAN browser clients</div>
+                <div class="setting-desc">Approve LAN browser clients manually</div>
               </div>
               <label class="m3-switch">
                 <input type="checkbox" id="swIpApprove" />
@@ -311,7 +330,7 @@
               <button class="btn sm" id="btnPickSaveDir">Change</button>
             </div>
             <div id="clientsSection" class="clients-wrap" hidden>
-              <div class="setting-label clients-title">LAN Browser Clients</div>
+              <div class="setting-label clients-title">LAN Clients</div>
               <div class="stack" id="clientsList"></div>
             </div>
           </div>
@@ -319,51 +338,29 @@
           <div class="m3-card" id="clientNoticeCard" hidden>
             <h2 class="section-title">LAN Client Mode</h2>
             <div class="muted">
-              Connected to a remote host. Host settings (PIN, Quick Save, shared folders, IP approval) are managed on that device.
+              Connected to a remote host. Host security and folder settings are managed on that device.
             </div>
           </div>
 
-          <div class="m3-card full-span">
+          <div class="m3-card full-span compact-credits">
             <div class="section-head">
-              <h2 class="section-title">Credits</h2>
-              <span class="count-badge">v2.1.2 · GPL-3.0</span>
-            </div>
-            <div class="stack">
-              <div class="credit-item">
-                <div class="dev-credit">
-                  <div class="dev-avatar">
-                    <img class="dev-avatar-img" src="avatar.png" alt="mgxarnab" loading="lazy" />
-                  </div>
-                  <div class="dev-meta">
-                    <div class="credit-head">
-                      <strong>mgxarnab</strong>
-                      <span class="row-actions">
-                        <a class="credit-link" href="https://github.com/MGXARNAB/DirectDrop" target="_blank" rel="noopener">GitHub</a>
-                        <span class="muted">·</span>
-                        <a class="credit-link" href="https://instagram.com/aosp_arnab" target="_blank" rel="noopener">@aosp_arnab</a>
-                      </span>
-                    </div>
-                    <span class="muted">Developer</span>
-                  </div>
+              <div class="dev-credit">
+                <div class="dev-avatar">
+                  <img class="dev-avatar-img" src="avatar.png" alt="mgxarnab" loading="lazy" />
+                </div>
+                <div class="dev-meta">
+                  <strong>mgxarnab</strong>
+                  <span class="muted small">
+                    <a class="credit-link" href="https://github.com/MGXARNAB/DirectDrop" target="_blank" rel="noopener">GitHub</a> ·
+                    <a class="credit-link" href="https://instagram.com/aosp_arnab" target="_blank" rel="noopener">@aosp_arnab</a> · v2.2.0 · GPL-3.0
+                  </span>
                 </div>
               </div>
-              <div class="credit-item">
-                <div class="credit-head">
-                  <a class="credit-link" href="https://github.com/Cyberkillert/SpotCast" target="_blank" rel="noopener">SpotCast</a>
-                </div>
-                <span class="muted">Shared folders, HTTP 206 media streaming, streaming ZIP, and CLI workflows.</span>
-              </div>
-              <div class="credit-item">
-                <div class="credit-head">
-                  <a class="credit-link" href="https://github.com/matan-h/Transfer" target="_blank" rel="noopener">matan-h/Transfer</a>
-                </div>
-                <span class="muted">Upstream LAN file server behind SpotCast (IP approval, password auth, paste, curl).</span>
-              </div>
-              <div class="credit-item">
-                <div class="credit-head">
-                  <a class="credit-link" href="https://github.com/localsend/localsend" target="_blank" rel="noopener">LocalSend</a>
-                </div>
-                <span class="muted">LAN discovery, selective file acceptance, Quick Save, and Receive PIN / passcode inspiration.</span>
+              <div class="credit-links-inline muted small">
+                Credits:
+                <a class="credit-link" href="https://github.com/Cyberkillert/SpotCast" target="_blank" rel="noopener">SpotCast</a> ·
+                <a class="credit-link" href="https://github.com/matan-h/Transfer" target="_blank" rel="noopener">matan-h/Transfer</a> ·
+                <a class="credit-link" href="https://github.com/localsend/localsend" target="_blank" rel="noopener">LocalSend</a>
               </div>
             </div>
           </div>
@@ -373,6 +370,7 @@
   </div>
 
   <input type="file" id="peerSendFileInput" multiple hidden />
+  <input type="file" id="uploadFolderInput" webkitdirectory directory multiple hidden />
 
   <div class="dialog-backdrop" id="dialogBackdrop">
     <div class="dialog" id="dialogBox" role="dialog" aria-modal="true"></div>
@@ -380,8 +378,9 @@
 
   <div class="lightbox" id="lightbox">
     <div class="lb-bar">
-      <strong id="lbTitle" class="truncate">Preview</strong>
+      <strong id="lbTitle" class="truncate">DirectStream</strong>
       <div class="row-actions">
+        <a class="btn sm" id="lbDlBtn" download hidden></a>
         <button class="btn tonal sm" id="lbFsBtn"></button>
         <button class="btn danger sm" id="lbCloseBtn"></button>
       </div>

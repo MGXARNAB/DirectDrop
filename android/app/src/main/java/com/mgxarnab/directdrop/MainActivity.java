@@ -131,6 +131,7 @@ public final class MainActivity extends Activity
     private String remotePeerUrl;
     private String remotePeerName;
     private String remoteBrowsePath = "";
+    private String remoteBrowsePassword = "";
     private int filesRenderGen = 0;
 
     private final AtomicBoolean transferRenderPending = new AtomicBoolean(false);
@@ -369,7 +370,7 @@ public final class MainActivity extends Activity
         });
 
         btnFilesBackLocal.setOnClickListener(v -> {
-            remotePeerUrl = null; remotePeerName = null; remoteBrowsePath = "";
+            remotePeerUrl = null; remotePeerName = null; remoteBrowsePath = ""; remoteBrowsePassword = "";
             refreshFilesTab();
         });
 
@@ -607,22 +608,69 @@ public final class MainActivity extends Activity
         }
     }
 
+    private void appendRecentPeersSection(LinearLayout wrap, Dialog[] dialogRef, PeerPickedAction onSelect) {
+        List<PrefsStore.RecentPeer> recents = PrefsStore.getRecentPeers(this);
+        if (recents.isEmpty()) return;
+        float dp = getResources().getDisplayMetrics().density;
+        TextView hdr = new TextView(this);
+        hdr.setText("Recent devices");
+        hdr.setTextColor(getColor(R.color.m3_on_surface_variant));
+        hdr.setTextSize(12f);
+        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        hlp.topMargin = Math.round(12f * dp);
+        hlp.bottomMargin = Math.round(6f * dp);
+        hdr.setLayoutParams(hlp);
+        wrap.addView(hdr);
+
+        for (int i = 0; i < recents.size(); i++) {
+            final PrefsStore.RecentPeer rp = recents.get(i);
+            Button btn = new Button(this);
+            String label = rp.name.equals(rp.url) ? rp.url : (rp.name + "  ·  " + rp.url.replaceFirst("^https?://", ""));
+            btn.setText(label);
+            btn.setAllCaps(false);
+            btn.setTextSize(13f);
+            btn.setTypeface(null, Typeface.BOLD);
+            btn.setStateListAnimator(null);
+            btn.setBackgroundResource(R.drawable.bg_m3_btn_tonal);
+            btn.setTextColor(getColor(R.color.m3_on_secondary_container));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, Math.round(42f * dp));
+            if (i > 0) lp.topMargin = Math.round(6f * dp);
+            btn.setLayoutParams(lp);
+            UiMotion.attachPressSpring(btn);
+            btn.setOnClickListener(v -> {
+                if (dialogRef[0] != null) dialogRef[0].dismiss();
+                onSelect.onPeerChosen(rp.url, rp.name);
+            });
+            wrap.addView(btn);
+        }
+    }
+
     private void showIpInputForAction(String title, PeerPickedAction action) {
         if (!isUiAlive()) return;
-        View view = getLayoutInflater().inflate(R.layout.dialog_input, null);
+        LinearLayout wrap = new LinearLayout(this);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        View view = getLayoutInflater().inflate(R.layout.dialog_input, wrap, false);
         EditText input = view.findViewById(R.id.etDialogInput);
         input.setHint(R.string.send_ip_hint);
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        wrap.addView(view);
 
-        new M3Dialog(this)
+        final Dialog[] dlgRef = new Dialog[1];
+        appendRecentPeersSection(wrap, dlgRef, action);
+
+        dlgRef[0] = new M3Dialog(this)
                 .setTitle(title)
-                .setView(view)
+                .setView(wrap)
                 .addAction(R.string.cancel, M3Dialog.Style.OUTLINED, null)
                 .addAction(R.string.btn_send, M3Dialog.Style.FILLED, d -> {
                     String raw = input.getText() != null ? input.getText().toString().trim() : "";
                     if (raw.isEmpty()) return;
                     d.dismiss();
-                    action.onPeerChosen(DirectTransferManager.normalizeBaseUrl(raw), raw);
+                    String norm = DirectTransferManager.normalizeBaseUrl(raw);
+                    PrefsStore.recordRecentPeer(this, raw, norm);
+                    action.onPeerChosen(norm, raw);
                 })
                 .show();
     }
@@ -634,12 +682,14 @@ public final class MainActivity extends Activity
             String targetName = pendingSendPeerName != null ? pendingSendPeerName : targetUrl;
             pendingSendUrl = null;
             pendingSendPeerName = null;
+            PrefsStore.recordRecentPeer(this, targetName, targetUrl);
             service.getTransferManager().sendUrisToPeer(targetUrl, targetName, uris);
             selectTab(TAB_TRANSFERS, true);
             return;
         }
         String title = "Send " + uris.size() + (uris.size() == 1 ? " file to" : " files to");
         pickTargetPeerOrIp(title, (url, name) -> {
+            PrefsStore.recordRecentPeer(this, name, url);
             service.getTransferManager().sendUrisToPeer(url, name, uris);
             selectTab(TAB_TRANSFERS, true);
         });
@@ -658,12 +708,25 @@ public final class MainActivity extends Activity
                 .setTitle(R.string.send_text_title)
                 .setView(view)
                 .addAction(R.string.cancel, M3Dialog.Style.OUTLINED, null)
+                .addAction(R.string.btn_paste_text, M3Dialog.Style.TONAL, d -> {
+                    ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+                    if (cm != null && cm.hasPrimaryClip() && cm.getPrimaryClip() != null && cm.getPrimaryClip().getItemCount() > 0) {
+                        CharSequence clip = cm.getPrimaryClip().getItemAt(0).coerceToText(this);
+                        if (clip != null && clip.length() > 0) {
+                            input.setText(clip);
+                            input.setSelection(input.length());
+                            return;
+                        }
+                    }
+                    toast("Clipboard is empty");
+                })
                 .addAction(R.string.btn_send, M3Dialog.Style.FILLED, d -> {
                     String txt = input.getText() != null ? input.getText().toString().trim() : "";
                     if (txt.isEmpty()) return;
                     d.dismiss();
                     pickTargetPeerOrIp("Send message to", (url, name) -> {
                         if (service != null) {
+                            PrefsStore.recordRecentPeer(this, name, url);
                             service.getTransferManager().sendTextToPeer(url, name, txt);
                             selectTab(TAB_TRANSFERS, true);
                         }
@@ -821,8 +884,6 @@ public final class MainActivity extends Activity
         return seg != null ? seg.substring(seg.lastIndexOf('/') + 1) : ("file_" + System.currentTimeMillis());
     }
 
-    // ==================== CALLBACKS ====================
-
     @Override public void onStateChanged(final ServerState state) { safeUi(() -> renderServerState(state)); }
     @Override public void onPendingClient(final ClientAccessManager.ClientRecord client) { safeUi(() -> showIpApprovalPrompt(client)); }
     @Override public void onFoldersChanged() { safeUi(this::refreshFilesTab); }
@@ -848,8 +909,6 @@ public final class MainActivity extends Activity
     @Override public void onPinRequired(final DirectTransferManager.TransferItem item) {
         safeUi(() -> showEnterPinDialog(item));
     }
-
-    // ==================== SERVER RENDERING ====================
 
     private void requestNotifAndStart() {
         if (Build.VERSION.SDK_INT >= 33
@@ -881,6 +940,7 @@ public final class MainActivity extends Activity
             case RUNNING:
                 dotColor = getColor(R.color.dd_status_running);
                 cardServerHero.setBackgroundResource(R.drawable.bg_m3_hero_active);
+                tvServerStatus.setTextColor(getColor(R.color.m3_on_primary_container));
                 tvServerStatus.setText(R.string.status_running);
                 tvServerSub.setVisibility(View.GONE);
                 tvServerError.setVisibility(View.GONE);
@@ -890,6 +950,7 @@ public final class MainActivity extends Activity
             case STARTING:
                 dotColor = getColor(R.color.dd_status_warn);
                 cardServerHero.setBackgroundResource(R.drawable.bg_m3_hero);
+                tvServerStatus.setTextColor(getColor(R.color.m3_on_surface));
                 tvServerStatus.setText(R.string.status_starting);
                 tvServerSub.setVisibility(View.GONE);
                 tvServerError.setVisibility(View.GONE);
@@ -899,6 +960,7 @@ public final class MainActivity extends Activity
             case AWAIT_NETWORK:
                 dotColor = getColor(R.color.dd_status_warn);
                 cardServerHero.setBackgroundResource(R.drawable.bg_m3_hero);
+                tvServerStatus.setTextColor(getColor(R.color.m3_on_surface));
                 tvServerStatus.setText(R.string.status_waiting_network);
                 tvServerSub.setText(R.string.status_stopped_hint);
                 tvServerSub.setVisibility(View.VISIBLE);
@@ -909,6 +971,7 @@ public final class MainActivity extends Activity
             case ERROR:
                 dotColor = getColor(R.color.m3_error);
                 cardServerHero.setBackgroundResource(R.drawable.bg_m3_hero);
+                tvServerStatus.setTextColor(getColor(R.color.m3_on_surface));
                 tvServerStatus.setText(R.string.status_stopped);
                 tvServerSub.setVisibility(View.GONE);
                 tvServerError.setText(st.errorMessage);
@@ -919,6 +982,7 @@ public final class MainActivity extends Activity
             default:
                 dotColor = getColor(R.color.dd_status_stopped);
                 cardServerHero.setBackgroundResource(R.drawable.bg_m3_hero);
+                tvServerStatus.setTextColor(getColor(R.color.m3_on_surface));
                 tvServerStatus.setText(R.string.status_stopped);
                 tvServerSub.setText(R.string.status_stopped_hint);
                 tvServerSub.setVisibility(View.VISIBLE);
@@ -930,8 +994,6 @@ public final class MainActivity extends Activity
         statusPill.setPillColor(dotColor);
         syncAmbientAnimations();
     }
-
-    // ==================== NEARBY DEVICES (DIFF-BASED + TRUST STAR) ====================
 
     private void renderNearbyDevices(boolean force) {
         if (service == null) return;
@@ -985,9 +1047,11 @@ public final class MainActivity extends Activity
             UiMotion.attachPressSpring(btnSend);
 
             btnBrowse.setOnClickListener(v -> {
+                PrefsStore.recordRecentPeer(this, dev.name, dev.url);
                 remotePeerUrl = dev.url;
                 remotePeerName = dev.name;
                 remoteBrowsePath = "";
+                remoteBrowsePassword = "";
                 selectTab(TAB_FILES, true);
             });
 
@@ -1001,8 +1065,6 @@ public final class MainActivity extends Activity
             UiMotion.animateListStagger(row, i);
         }
     }
-
-    // ==================== FILES TAB ====================
 
     private void refreshFilesTab() {
         if (remotePeerUrl != null) renderRemoteFiles();
@@ -1108,16 +1170,24 @@ public final class MainActivity extends Activity
         final String url = remotePeerUrl;
         final String peerName = remotePeerName;
         final String path = remoteBrowsePath;
+        final String pw = remoteBrowsePassword;
         tvFilesEmpty.setText("Loading files…");
         tvFilesEmpty.setVisibility(View.VISIBLE);
         filesListContainer.removeAllViews();
 
         bg.execute(() -> {
-            final DirectTransferManager.RemoteListing listing = service.getTransferManager().fetchRemoteFiles(url, path);
+            final DirectTransferManager.RemoteListing listing = service.getTransferManager().fetchRemoteFiles(url, path, pw);
             safeUi(() -> {
                 if (gen != filesRenderGen || !url.equals(remotePeerUrl) || !path.equals(remoteBrowsePath)) return;
                 filesListContainer.removeAllViews();
-                if (listing.error != null) { tvFilesEmpty.setText(listing.error); tvFilesEmpty.setVisibility(View.VISIBLE); return; }
+                if (listing.error != null) {
+                    tvFilesEmpty.setText(listing.error);
+                    tvFilesEmpty.setVisibility(View.VISIBLE);
+                    if (listing.error.toLowerCase(Locale.ROOT).contains("password")) {
+                        promptRemoteFolderPassword();
+                    }
+                    return;
+                }
                 tvFilesEmpty.setText(R.string.empty_folder);
                 tvFilesEmpty.setVisibility(listing.entries.isEmpty() ? View.VISIBLE : View.GONE);
                 LayoutInflater inf = LayoutInflater.from(this);
@@ -1151,7 +1221,7 @@ public final class MainActivity extends Activity
                         actBtn.setVisibility(View.VISIBLE);
                         actBtn.setImageResource(R.drawable.ic_download);
                         View.OnClickListener dlClick = v -> {
-                            service.getTransferManager().downloadRemoteFile(url, peerName, e);
+                            service.getTransferManager().downloadRemoteFile(url, peerName, e, remoteBrowsePassword);
                             selectTab(TAB_TRANSFERS, true);
                         };
                         actBtn.setOnClickListener(dlClick);
@@ -1179,6 +1249,26 @@ public final class MainActivity extends Activity
         }
     }
 
+    private void promptRemoteFolderPassword() {
+        if (!isUiAlive()) return;
+        View view = getLayoutInflater().inflate(R.layout.dialog_input, null);
+        EditText input = view.findViewById(R.id.etDialogInput);
+        input.setHint("Shared folder password");
+        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+
+        new M3Dialog(this)
+                .setTitle("Password Required")
+                .setMessage("Enter the shared folder password for " + remotePeerName)
+                .setView(view)
+                .addAction(R.string.cancel, M3Dialog.Style.OUTLINED, null)
+                .addAction("Unlock", M3Dialog.Style.FILLED, d -> {
+                    remoteBrowsePassword = input.getText() != null ? input.getText().toString() : "";
+                    d.dismiss();
+                    renderRemoteFiles();
+                })
+                .show();
+    }
+
     private void confirmLocalDelete(final String vpath, final String name) {
         if (!isUiAlive()) return;
         new M3Dialog(this)
@@ -1196,8 +1286,6 @@ public final class MainActivity extends Activity
                 })
                 .show();
     }
-
-    // ==================== TRANSFERS TAB (IN-PLACE DIFF UPDATES — ZERO FLICKER!) ====================
 
     private void renderTransfers() {
         if (service == null) return;
@@ -1309,11 +1397,21 @@ public final class MainActivity extends Activity
             h.tvName.setText(title);
         }
 
-        StringBuilder sub = new StringBuilder(64);
+        StringBuilder sub = new StringBuilder(96);
         sub.append(t.peerName);
-        if (!t.isTextTransfer && t.totalBytes > 0L) sub.append(" · ").append(UiMotion.formatBytes(t.totalBytes));
-        if (t.state == DirectTransferManager.TransferItem.State.TRANSFERRING && t.speedBps > 0L) {
+        boolean activeTx = t.state == DirectTransferManager.TransferItem.State.TRANSFERRING;
+        if (!t.isTextTransfer && t.totalBytes > 0L) {
+            if (activeTx && t.transferredBytes > 0L && t.transferredBytes < t.totalBytes) {
+                sub.append(" · ").append(UiMotion.formatBytes(t.transferredBytes))
+                        .append(" / ").append(UiMotion.formatBytes(t.totalBytes));
+            } else {
+                sub.append(" · ").append(UiMotion.formatBytes(t.totalBytes));
+            }
+        }
+        if (activeTx && t.speedBps > 0L) {
             sub.append(" · ").append(UiMotion.formatSpeed(t.speedBps));
+            String eta = UiMotion.formatEta(t.totalBytes - t.transferredBytes, t.speedBps);
+            if (!eta.isEmpty()) sub.append(" · ").append(eta);
         }
         if (t.message != null && !t.message.isEmpty()) sub.append(" · ").append(t.message);
         String statusStr = sub.toString();
@@ -1386,8 +1484,6 @@ public final class MainActivity extends Activity
             h.cancelBtn.setVisibility(View.GONE);
         }
     }
-
-    // ==================== STRUCTURED INCOMING TRANSFER DIALOG (NO WALL OF TEXT!) ====================
 
     private void showIncomingOfferDialog(final DirectTransferManager.TransferItem offer) {
         if (!isUiAlive() || activeOfferDialogs.containsKey(offer.id)) return;
@@ -1475,24 +1571,34 @@ public final class MainActivity extends Activity
         if (shown != null) activeOfferDialogs.put(offer.id, shown);
     }
 
-    // ==================== OTHER DIALOGS ====================
-
     private void showSendToIpDialog() {
         if (!isUiAlive()) return;
-        View view = getLayoutInflater().inflate(R.layout.dialog_input, null);
+        LinearLayout wrap = new LinearLayout(this);
+        wrap.setOrientation(LinearLayout.VERTICAL);
+        View view = getLayoutInflater().inflate(R.layout.dialog_input, wrap, false);
         EditText input = view.findViewById(R.id.etDialogInput);
         input.setHint(R.string.send_ip_hint);
         input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        wrap.addView(view);
 
-        new M3Dialog(this)
+        final Dialog[] dlgRef = new Dialog[1];
+        appendRecentPeersSection(wrap, dlgRef, (url, name) -> {
+            pendingSendUrl = url;
+            pendingSendPeerName = name;
+            launchMultiFilePicker(REQ_PICK_SEND_FILES);
+        });
+
+        dlgRef[0] = new M3Dialog(this)
                 .setTitle(R.string.send_ip_title)
-                .setView(view)
+                .setView(wrap)
                 .addAction(R.string.cancel, M3Dialog.Style.OUTLINED, null)
                 .addAction(R.string.btn_send_files, M3Dialog.Style.FILLED, d -> {
                     String raw = input.getText() != null ? input.getText().toString().trim() : "";
                     if (raw.isEmpty()) return;
                     d.dismiss();
-                    pendingSendUrl = DirectTransferManager.normalizeBaseUrl(raw);
+                    String norm = DirectTransferManager.normalizeBaseUrl(raw);
+                    PrefsStore.recordRecentPeer(this, raw, norm);
+                    pendingSendUrl = norm;
                     pendingSendPeerName = raw;
                     launchMultiFilePicker(REQ_PICK_SEND_FILES);
                 })
@@ -1632,8 +1738,6 @@ public final class MainActivity extends Activity
             });
         });
     }
-
-
 
     private void launchRemoteDirectStream(String baseUrl, String peerName, DirectTransferManager.RemoteEntry e) {
         String streamUrl;

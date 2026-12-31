@@ -140,7 +140,7 @@
     <string name="preview_loading">Loading preview…</string>
     <string name="preview_error">Could not preview this file. Tap Download to save it.</string>
     <string name="preview_video_error">Codec not supported for live preview. Tap Download to play locally.</string>
-    <string name="preview_truncated">Showing first 256 KB. Tap Download for the full file.</string>
+    <string name="preview_truncated">Showing first 256 Kb. Tap Download for the full file.</string>
     <string name="preview_prev">Prev</string>
     <string name="preview_next">Next</string>
     <string name="preview_play">Play</string>

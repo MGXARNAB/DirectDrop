@@ -26,7 +26,6 @@ import java.util.Locale;
 import java.util.WeakHashMap;
 
 public final class UiMotion {
-    // Material 3 Expressive Spring Tokens
     public static final float STIFFNESS_SPATIAL_FAST = 700f;
     public static final float DAMPING_SPATIAL_FAST = 0.62f;
     public static final float STIFFNESS_SPATIAL_DEFAULT = 380f;
@@ -411,7 +410,7 @@ public final class UiMotion {
         if (bytes < 0L) return "0 B";
         if (bytes < 1024L) return bytes + " B";
         double v = bytes;
-        String[] units = new String[]{"KB", "MB", "GB", "TB"};
+        String[] units = new String[]{"Kb", "Mb", "Gb", "Tb"};
         int idx = -1;
         while (v >= 1024.0 && idx < units.length - 1) { v /= 1024.0; idx++; }
         return String.format(Locale.US, v >= 100 ? "%.0f %s" : "%.1f %s", v, units[idx]);
@@ -428,5 +427,17 @@ public final class UiMotion {
             idx++;
         }
         return String.format(Locale.US, bits >= 100.0 ? "%.0f %s" : "%.1f %s", bits, units[idx]);
+    }
+
+    public static String formatEta(long remainingBytes, long speedBps) {
+        if (remainingBytes <= 0L || speedBps <= 0L) return "";
+        long sec = Math.max(1L, remainingBytes / speedBps);
+        if (sec < 60L) return sec + "s left";
+        long min = sec / 60L;
+        long remS = sec % 60L;
+        if (min < 60L) return min + "m " + remS + "s left";
+        long hr = min / 60L;
+        long remM = min % 60L;
+        return hr + "h " + remM + "m left";
     }
 }

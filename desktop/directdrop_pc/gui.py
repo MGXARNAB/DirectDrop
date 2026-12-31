@@ -21,7 +21,7 @@ from .discovery import DiscoveryDaemon, NearbyDevice
 from .drive import LocalDriveManager
 from .http_server import DirectDropHttpServer
 from .qr import make_qr_matrix
-from .security import ClientAccessManager, ClientRecord, detect_lan_ip, format_bytes, format_speed
+from .security import ClientAccessManager, ClientRecord, detect_lan_ip, format_bytes, format_eta, format_speed
 from .transfers import DirectTransferManager, RemoteEntry, TransferItem
 
 THEMES: Dict[str, Dict[str, str]] = {
@@ -43,7 +43,7 @@ THEMES: Dict[str, Dict[str, str]] = {
         "on_tertiary_cont": "#082114",
         "error": "#BA1A1A",
         "error_cont": "#FFDAD6",
-        "status_live": "#157A42",
+        "status_live": "#005F94",
         "status_off": "#737B86",
         "status_warn": "#B25D00",
     },
@@ -65,12 +65,11 @@ THEMES: Dict[str, Dict[str, str]] = {
         "on_tertiary_cont": "#CBEAD7",
         "error": "#FFB4AB",
         "error_cont": "#93000A",
-        "status_live": "#73DC9D",
+        "status_live": "#93CCFF",
         "status_off": "#89919E",
         "status_warn": "#FFBA69",
     },
 }
-
 
 def enable_high_dpi() -> None:
     if sys.platform == "win32":
@@ -79,7 +78,6 @@ def enable_high_dpi() -> None:
             ctypes.windll.shcore.SetProcessDpiAwareness(1)
         except Exception:
             pass
-
 
 def open_path_in_os(path: str) -> None:
     try:
@@ -91,7 +89,6 @@ def open_path_in_os(path: str) -> None:
             subprocess.Popen(["xdg-open", path])
     except Exception:
         pass
-
 
 def launch_browser_app_mode(url: str) -> bool:
     """Open URL in a chromeless zero-edge browser app window if Chromium/Edge/Brave is available."""
@@ -117,7 +114,6 @@ def launch_browser_app_mode(url: str) -> bool:
                 pass
     webbrowser.open(url)
     return False
-
 
 # Morphing status indicator canvas
 class MorphStatusCanvas(tk.Canvas):
@@ -228,7 +224,6 @@ class MorphStatusCanvas(tk.Canvas):
         self.delete("all")
         self.create_polygon(pts, fill=self._fg, outline="", smooth=True)
         self._after_id = self.after(33, self._tick)
-
 
 class DirectDropDesktopApp:
     def __init__(

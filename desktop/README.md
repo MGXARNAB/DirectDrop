@@ -1,8 +1,8 @@
-# DirectDrop PC (v2.1.2)
+# DirectDrop PC (v2.2.0)
 
 Desktop-only local Wi-Fi file sharing server and Web UI for **Linux, Windows, and macOS**. Requires Python 3.8+ with no `pip install`.
 
-> **PC Only:** This package and its Web UI are exclusively for desktop PCs (mobile browsers and Termux are blocked). On phones, use the native Android app (`DirectDrop-v2.1.2.apk`), which connects directly with DirectDrop PC over Wi-Fi.
+> **PC Only:** This package and its Web UI are exclusively for desktop PCs (mobile browsers and Termux are blocked). On phones, use the native Android app (`DirectDrop-v2.2.0.apk`), which connects directly with DirectDrop PC over Wi-Fi.
 
 ## Run
 

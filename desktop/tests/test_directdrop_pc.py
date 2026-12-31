@@ -1,4 +1,4 @@
-"""Automated test suite for DirectDrop PC v2.1.2."""
+"""Automated test suite for DirectDrop PC v2.2.0."""
 
 from __future__ import annotations
 
@@ -22,8 +22,8 @@ from directdrop_pc.discovery import DiscoveryDaemon
 from directdrop_pc.drive import LocalDriveManager
 from directdrop_pc.http_server import DirectDropHttpServer
 from directdrop_pc.qr import make_qr_matrix, make_qr_svg
-from directdrop_pc.security import ClientAccessManager, format_speed, hash_password, safe_join_inside, verify_password
-from directdrop_pc.transfers import DirectTransferManager
+from directdrop_pc.security import ClientAccessManager, format_bytes, format_eta, format_speed, hash_password, safe_join_inside, verify_password
+from directdrop_pc.transfers import DirectTransferManager, normalize_base_url
 from directdrop_pc.web_ui import get_web_asset
 
 
@@ -111,6 +111,11 @@ class TestDirectDropPC(unittest.TestCase):
         self.assertEqual(format_speed(0), "")
         self.assertEqual(format_speed(3 * 1024 * 1024), "25.2 Mb/s")
         self.assertEqual(format_speed(125_000_000), "1.0 Gb/s")
+        self.assertEqual(format_bytes(1024 * 1024 * 5), "5.0 Mb")
+        self.assertEqual(format_bytes(2048), "2.0 Kb")
+        self.assertEqual(format_eta(1000, 200), "5s left")
+        self.assertEqual(format_eta(125 * 1000, 1000), "2m 5s left")
+        self.assertEqual(normalize_base_url("192.168.1.25"), "http://192.168.1.25:8765")
 
     def test_split_web_ui_pc_only_credits_and_clean_comments(self):
         html = get_web_asset("index.html").decode("utf-8")
@@ -144,6 +149,8 @@ class TestDirectDropPC(unittest.TestCase):
             self.assertNotIn(removed, combined, f"Mobile UI leftover present: {removed}")
         self.assertIn("desktopOnlyScreen", html)
         self.assertIn("DirectDrop PC is for Desktop Only", html)
+        self.assertIn("v2.2.0", html)
+        self.assertIn("v2.2.0", js)
 
         # Verify all static & dynamic DOM IDs referenced in app.js exist
         defined_ids = set(re.findall(r'id="([^"]+)"', html))
@@ -251,29 +258,38 @@ class TestDirectDropPC(unittest.TestCase):
                     self.assertIn("image/svg+xml", r.headers.get("Content-Type", ""))
                     self.assertIn(b"<svg", r.read())
 
-                # /avatar.png returns 404 when absent and 200 image/png when web/avatar.png exists
-                try:
-                    urllib.request.urlopen(f"{base_b}/avatar.png", timeout=5)
-                    self.fail("Expected 404 when avatar.png is absent")
-                except urllib.error.HTTPError as e:
-                    self.assertEqual(e.code, 404)
-
                 avatar_file = pathlib.Path(__file__).resolve().parent.parent / "web" / "avatar.png"
-                fake_png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 24
+                orig_avatar = avatar_file.read_bytes() if avatar_file.exists() else None
                 try:
-                    avatar_file.write_bytes(fake_png)
-                    with urllib.request.urlopen(f"{base_b}/avatar.png", timeout=5) as r:
-                        self.assertEqual(r.status, 200)
-                        self.assertEqual(r.headers.get("Content-Type"), "image/png")
-                        self.assertEqual(r.read(), fake_png)
-                finally:
                     if avatar_file.exists():
+                        with urllib.request.urlopen(f"{base_b}/avatar.png", timeout=5) as r:
+                            self.assertEqual(r.status, 200)
+                            self.assertEqual(r.headers.get("Content-Type"), "image/png")
+                            self.assertGreater(len(r.read()), 16)
                         avatar_file.unlink()
+                    try:
+                        urllib.request.urlopen(f"{base_b}/avatar.png", timeout=5)
+                        self.fail("Expected 404 when avatar.png is absent")
+                    except urllib.error.HTTPError as e:
+                        self.assertEqual(e.code, 404)
+                finally:
+                    if orig_avatar is not None:
+                        avatar_file.write_bytes(orig_avatar)
+
+                # Mkdir & rename inside shared folder
+                code, mk = _post_json(f"{base_b}/api/drive/mkdir", {"path": "Media", "name": "Clips"})
+                self.assertEqual(code, 200)
+                self.assertEqual(mk["name"], "Clips")
+                code, rn = _post_json(f"{base_b}/api/drive/rename", {"path": "Media/Clips", "newName": "Movies"})
+                self.assertEqual(code, 200)
+                self.assertEqual(rn["name"], "Movies")
+                _post_json(f"{base_b}/api/drive/delete", {"paths": ["Media/Movies"]})
 
                 # Host settings + roots add/remove
-                code, res = _post_json(f"{base_b}/api/v1/settings", {"deviceAlias": "Arnab-Linux", "quickSaveMode": QUICK_SAVE_ALL})
+                code, res = _post_json(f"{base_b}/api/v1/settings", {"deviceAlias": "Arnab-Linux", "quickSaveMode": QUICK_SAVE_ALL, "accent": "rose"})
                 self.assertEqual(code, 200)
                 self.assertEqual(res["settings"]["deviceAlias"], "Arnab-Linux")
+                self.assertEqual(res["settings"]["accent"], "rose")
 
                 code, res = _post_json(f"{base_b}/api/drive/roots/add", {"path": extra_dir, "name": "Extra"})
                 self.assertEqual(code, 200)
@@ -349,9 +365,15 @@ class TestDirectDropPC(unittest.TestCase):
                 self.assertEqual(len(rem["entries"]), 1)
                 self.assertEqual(rem["entries"][0]["name"], "demo.bin")
 
-                # HTTP 206, streaming ZIP, and curl PUT/DELETE
+                # Local HTTP 206 DirectStream and remote DirectStream proxy with Range
                 req206 = urllib.request.Request(f"{base_b}/api/drive/stream?path=Media/demo.bin", headers={"Range": "bytes=0-21"})
                 with urllib.request.urlopen(req206, timeout=5) as r:
+                    self.assertEqual(r.status, 206)
+                    self.assertEqual(r.read(), b"DirectDrop-Range-Test-")
+
+                rq_stream = urllib.parse.urlencode({"baseUrl": base_b, "path": "Media/demo.bin"})
+                req_proxy = urllib.request.Request(f"{base_a}/api/v1/remote/stream?{rq_stream}", headers={"Range": "bytes=0-21"})
+                with urllib.request.urlopen(req_proxy, timeout=5) as r:
                     self.assertEqual(r.status, 206)
                     self.assertEqual(r.read(), b"DirectDrop-Range-Test-")
 

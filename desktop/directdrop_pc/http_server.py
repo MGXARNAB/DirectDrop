@@ -1,14 +1,17 @@
-"""HTTP/1.1 LAN server for dd-e2e-v1 transfers, shared folders, and the desktop Web UI."""
+"""HTTP/1.1 LAN server for dd-e2e-v1 transfers, shared folders, DirectStream, and the desktop Web UI."""
 
 from __future__ import annotations
 
+import base64
 import datetime
 import gzip
+import http.client
 import http.server
 import io
 import json
 import os
 import shutil
+import socket
 import socketserver
 import subprocess
 import sys
@@ -17,7 +20,7 @@ import threading
 import urllib.parse
 from typing import List, Optional, Tuple
 
-from . import APP_NAME, APP_VERSION, PROTOCOL_ID
+from . import APP_NAME, APP_VERSION, DEFAULT_PORT, PROTOCOL_ID
 from .config import ConfigStore, current_os_label, current_platform_id
 from .discovery import DiscoveryDaemon
 from .drive import LocalDriveManager, iter_streaming_zip
@@ -26,7 +29,6 @@ from .security import (
     ACTIVE_CONTENT_EXTS,
     ClientAccessManager,
     classify_kind_and_mime,
-    constant_time_equals,
     detect_lan_ip,
     get_all_local_ipv4s,
     get_extension,
@@ -35,14 +37,15 @@ from .security import (
     parse_basic_auth_password,
     sanitize_filename,
 )
-from .transfers import DirectTransferManager, FileSpec, RemoteEntry
+from .transfers import DirectTransferManager, FileSpec, RemoteEntry, normalize_base_url
 from .web_ui import get_web_asset
 
 MAX_JSON_BYTES = 128 * 1024
-
+SOCKET_BUF_BYTES = 512 * 1024
+STREAM_CHUNK_BYTES = 256 * 1024
 
 class _ChunkedBodyStream(io.RawIOBase):
-    """Streaming RFC 9112 chunked transfer-encoding decoder (O(1) RAM for large Android uploads)."""
+    """Streaming RFC 9112 chunked transfer-encoding decoder (O(1) RAM)."""
 
     def __init__(self, rfile):
         self._rfile = rfile
@@ -89,7 +92,6 @@ class _ChunkedBodyStream(io.RawIOBase):
                 break
         return bytes(out)
 
-
 class _LimitedBodyStream(io.RawIOBase):
     """Fixed Content-Length bounded reader."""
 
@@ -108,9 +110,7 @@ class _LimitedBodyStream(io.RawIOBase):
         self._rem -= len(data)
         return data
 
-
 def _native_pick_folder(title: str = "Select Folder") -> str:
-    """Open a native OS folder picker on Linux/Windows/macOS."""
     try:
         if sys.platform.startswith("linux"):
             if shutil.which("zenity"):
@@ -145,6 +145,64 @@ def _native_pick_folder(title: str = "Select Folder") -> str:
     except Exception:
         return ""
 
+def _native_pick_files(title: str = "Select Files to Send") -> List[str]:
+    """Native multi-file picker returning local disk paths to avoid browser staging copies."""
+    try:
+        if sys.platform.startswith("linux"):
+            if shutil.which("zenity"):
+                r = subprocess.run(
+                    ["zenity", "--file-selection", "--multiple", "--separator=\n", f"--title={title}"],
+                    capture_output=True, text=True, timeout=120,
+                )
+                if r.returncode == 0 and r.stdout.strip():
+                    return [p for p in r.stdout.splitlines() if p and os.path.isfile(p)]
+                return []
+            if shutil.which("kdialog"):
+                r = subprocess.run(
+                    ["kdialog", "--getopenfilename", "--multiple", "--separate-output", os.path.expanduser("~"), "--title", title],
+                    capture_output=True, text=True, timeout=120,
+                )
+                if r.returncode == 0 and r.stdout.strip():
+                    return [p for p in r.stdout.splitlines() if p and os.path.isfile(p)]
+                return []
+        elif sys.platform == "darwin":
+            script = (
+                f'set fs to choose file with prompt "{title}" with multiple selections allowed\n'
+                'set out to ""\n'
+                'repeat with f in fs\n'
+                'set out to out & POSIX path of f & linefeed\n'
+                'end repeat\n'
+                'return out'
+            )
+            r = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=120)
+            if r.returncode == 0 and r.stdout.strip():
+                return [p for p in r.stdout.splitlines() if p and os.path.isfile(p)]
+            return []
+        elif sys.platform == "win32":
+            ps = (
+                "Add-Type -AssemblyName System.Windows.Forms;"
+                "$d = New-Object System.Windows.Forms.OpenFileDialog;"
+                f"$d.Title = '{title}';"
+                "$d.Multiselect = $true;"
+                "if ($d.ShowDialog() -eq 'OK') { $d.FileNames | ForEach-Object { Write-Output $_ } }"
+            )
+            r = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True, timeout=120, creationflags=0x08000000)
+            if r.returncode == 0 and r.stdout.strip():
+                return [p for p in r.stdout.splitlines() if p and os.path.isfile(p)]
+            return []
+    except Exception:
+        pass
+    try:
+        import tkinter as tk
+        from tkinter import filedialog
+        root = tk.Tk()
+        root.withdraw()
+        root.attributes("-topmost", True)
+        paths = filedialog.askopenfilenames(title=title)
+        root.destroy()
+        return [p for p in (paths or []) if p and os.path.isfile(p)]
+    except Exception:
+        return []
 
 def _open_os_path(path: str) -> bool:
     if not path or not os.path.exists(path):
@@ -160,17 +218,23 @@ def _open_os_path(path: str) -> bool:
     except Exception:
         return False
 
-
 class _ThreadedHTTPServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
     allow_reuse_address = True
     daemon_threads = True
+    request_queue_size = 64
+
+    def server_bind(self) -> None:
+        try:
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, SOCKET_BUF_BYTES)
+        except OSError:
+            pass
+        super().server_bind()
 
     def handle_error(self, request, client_address) -> None:
         exc = sys.exc_info()[1]
         if isinstance(exc, (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, TimeoutError)):
             return
         super().handle_error(request, client_address)
-
 
 class DirectDropHttpServer:
     def __init__(
@@ -228,6 +292,7 @@ class DirectDropHttpServer:
             "animationsEnabled": self.config.animations_enabled,
             "saveHistory": self.config.save_history,
             "theme": self.config.theme,
+            "accent": self.config.accent,
             "ipFilter": self.config.ip_filter,
         }
 
@@ -238,6 +303,19 @@ class DirectDropHttpServer:
 
         class Handler(http.server.BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
+            rbufsize = STREAM_CHUNK_BYTES
+            wbufsize = STREAM_CHUNK_BYTES
+
+            disable_nagle_algorithm = True
+
+            def setup(self) -> None:
+                try:
+                    self.request.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                    self.request.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, SOCKET_BUF_BYTES)
+                    self.request.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, SOCKET_BUF_BYTES)
+                except OSError:
+                    pass
+                super().setup()
 
             def log_message(self, fmt, *args):
                 return
@@ -264,6 +342,7 @@ class DirectDropHttpServer:
                 self.end_headers()
                 if self.command != "HEAD":
                     self.wfile.write(raw)
+                    self.wfile.flush()
 
             def _send_text(self, code: int, text: str, content_type: str = "text/plain; charset=utf-8") -> None:
                 raw = text.encode("utf-8")
@@ -274,6 +353,7 @@ class DirectDropHttpServer:
                 self.end_headers()
                 if self.command != "HEAD":
                     self.wfile.write(raw)
+                    self.wfile.flush()
 
             def _body_stream(self):
                 te = (self.headers.get("Transfer-Encoding") or "").lower()
@@ -318,6 +398,7 @@ class DirectDropHttpServer:
                 self.end_headers()
                 if self.command != "HEAD":
                     self.wfile.write(raw)
+                    self.wfile.flush()
                 return False
 
             def _check_access(self, path: str) -> bool:
@@ -394,11 +475,13 @@ class DirectDropHttpServer:
                         payload["pendingOffers"] = [t.to_dict() for t in ctx.transfers.get_pending_offers()]
                         payload["clients"] = ctx.access.to_dict()["clients"]
                         payload["settings"] = ctx._settings_dict()
+                        payload["recentPeers"] = ctx.config.get_recent_peers()
                     else:
                         payload["transfers"] = []
                         payload["pendingOffers"] = []
                         payload["clients"] = []
                         payload["settings"] = None
+                        payload["recentPeers"] = []
                     self._send_json(200, payload)
                     return
 
@@ -433,6 +516,12 @@ class DirectDropHttpServer:
                     })
                     return
 
+                if path == "/api/v1/remote/stream":
+                    if not self._require_host():
+                        return
+                    self._proxy_remote_stream(q("baseUrl"), q("path"), q("password"), head_only=head_only)
+                    return
+
                 static_assets = {
                     "/style.css": ("style.css", "text/css; charset=utf-8"),
                     "/app.js": ("app.js", "application/javascript; charset=utf-8"),
@@ -453,6 +542,7 @@ class DirectDropHttpServer:
                     self.end_headers()
                     if not head_only:
                         self.wfile.write(raw)
+                        self.wfile.flush()
                     return
 
                 if path == "/":
@@ -480,6 +570,7 @@ class DirectDropHttpServer:
                     self.end_headers()
                     if not head_only:
                         self.wfile.write(html)
+                        self.wfile.flush()
                     return
 
                 if path == "/api/v1/offer":
@@ -514,6 +605,7 @@ class DirectDropHttpServer:
                     self.end_headers()
                     if not head_only:
                         self.wfile.write(body)
+                        self.wfile.flush()
                     return
 
                 if path in ("/api/drive/download", "/api/drive/stream"):
@@ -562,7 +654,7 @@ class DirectDropHttpServer:
                     sender_dev_id = str(body.get("senderDeviceId") or "")
                     sender_port = int(body.get("senderPort") or 0)
                     remote_ip = self._remote_ip()
-                    if (sender_dev_id and constant_time_equals(ctx.config.device_id, sender_dev_id)) or (
+                    if (sender_dev_id and sender_dev_id == ctx.config.device_id) or (
                         remote_ip in get_all_local_ipv4s() and (sender_port == 0 or sender_port == ctx.port)
                     ):
                         self._send_json(403, {"error": "self-connection", "message": "Cannot send files to your own device."})
@@ -613,6 +705,7 @@ class DirectDropHttpServer:
                         idx = int(q("index") or "0")
                     except ValueError:
                         idx = 0
+                    self.close_connection = True
                     ok = ctx.transfers.receive_encrypted_file(tid, idx, token, self._body_stream())
                     if not ok:
                         self._send_json(403, {"error": "upload-rejected", "message": "Transfer rejected or canceled"})
@@ -627,7 +720,6 @@ class DirectDropHttpServer:
                     self._send_json(200, {"ok": True})
                     return
 
-                # Loopback-only host control endpoints
                 if path == "/api/v1/scan":
                     if not self._require_host():
                         return
@@ -668,6 +760,15 @@ class DirectDropHttpServer:
                     if tid:
                         ctx.transfers.cancel_transfer(tid, notify_remote=True)
                     self._send_json(200, {"ok": True})
+                    return
+
+                if path == "/api/v1/transfers/retry":
+                    if not self._require_host():
+                        return
+                    body = self._read_json_body() or {}
+                    tid = str(body.get("id") or "")
+                    ok = ctx.transfers.retry_transfer(tid) if tid else False
+                    self._send_json(200 if ok else 400, {"ok": ok})
                     return
 
                 if path == "/api/v1/transfers/clear":
@@ -713,9 +814,9 @@ class DirectDropHttpServer:
                     batch_dir = tempfile.mkdtemp(dir=ctx._stage_dir)
                     dest = os.path.join(batch_dir, fname)
                     stream = self._body_stream()
-                    with open(dest, "wb") as f:
+                    with open(dest, "wb", buffering=STREAM_CHUNK_BYTES) as f:
                         while True:
-                            chunk = stream.read(64 * 1024)
+                            chunk = stream.read(STREAM_CHUNK_BYTES)
                             if not chunk:
                                 break
                             f.write(chunk)
@@ -779,6 +880,8 @@ class DirectDropHttpServer:
                         ctx.config.save_history = bool(body["saveHistory"])
                     if "theme" in body:
                         ctx.config.theme = str(body["theme"])
+                    if "accent" in body:
+                        ctx.config.accent = str(body["accent"])
                     if "ipFilter" in body:
                         ctx.config.ip_filter = str(body["ipFilter"])
                     if "saveDir" in body and str(body["saveDir"]).strip():
@@ -838,6 +941,14 @@ class DirectDropHttpServer:
                     self._send_json(200, {"ok": bool(picked), "path": picked})
                     return
 
+                if path == "/api/v1/host/pick-files":
+                    if not self._require_host():
+                        return
+                    body = self._read_json_body() or {}
+                    picked = _native_pick_files(str(body.get("title") or "Select Files to Send"))
+                    self._send_json(200, {"ok": bool(picked), "paths": picked})
+                    return
+
                 if path == "/api/v1/host/open":
                     if not self._require_host():
                         return
@@ -847,7 +958,6 @@ class DirectDropHttpServer:
                     self._send_json(200, {"ok": ok})
                     return
 
-                # Shared folders POST endpoints
                 if path == "/api/drive/upload":
                     if not self._require_drive_auth():
                         return
@@ -870,6 +980,28 @@ class DirectDropHttpServer:
                         self._send_json(400, {"error": "paste-failed", "message": err or "Could not save text"})
                     else:
                         self._send_json(200, {"ok": True, "name": saved})
+                    return
+
+                if path == "/api/drive/mkdir":
+                    if not self._require_drive_auth():
+                        return
+                    body = self._read_json_body() or {}
+                    created, err = ctx.drive.create_folder(str(body.get("path") or ""), str(body.get("name") or ""))
+                    if created is None:
+                        self._send_json(400, {"error": "mkdir-failed", "message": err or "Could not create folder"})
+                    else:
+                        self._send_json(200, {"ok": True, "name": created})
+                    return
+
+                if path == "/api/drive/rename":
+                    if not self._require_drive_auth():
+                        return
+                    body = self._read_json_body() or {}
+                    renamed, err = ctx.drive.rename_path(str(body.get("path") or ""), str(body.get("newName") or ""))
+                    if renamed is None:
+                        self._send_json(400, {"error": "rename-failed", "message": err or "Could not rename item"})
+                    else:
+                        self._send_json(200, {"ok": True, "name": renamed})
                     return
 
                 if path == "/api/drive/delete":
@@ -937,6 +1069,66 @@ class DirectDropHttpServer:
                 else:
                     self._send_json(404, {"error": "not-found", "message": errors[0] if errors else "Delete failed"})
 
+            def _proxy_remote_stream(self, raw_base: str, vpath: str, password: str, head_only: bool) -> None:
+                """Proxy remote /api/drive/stream with Range/206 and optional Basic Auth for PC DirectStream."""
+                base_url = normalize_base_url(raw_base)
+                if not base_url or not vpath:
+                    self._send_json(400, {"error": "bad-request", "message": "Missing baseUrl or path"})
+                    return
+                parsed = urllib.parse.urlsplit(base_url)
+                host = parsed.hostname or ""
+                port = parsed.port or DEFAULT_PORT
+                req_path = f"/api/drive/stream?path={urllib.parse.quote(vpath)}"
+                hdrs = {"User-Agent": f"DirectDrop-PC/{APP_VERSION}", "Connection": "close"}
+                rng = self.headers.get("Range")
+                if rng:
+                    hdrs["Range"] = rng
+                if password:
+                    tok = base64.b64encode(f"directdrop:{password}".encode("utf-8")).decode("ascii")
+                    hdrs["Authorization"] = f"Basic {tok}"
+
+                self.close_connection = True
+                conn = http.client.HTTPConnection(host, port, timeout=15)
+                try:
+                    conn.connect()
+                    if conn.sock is not None:
+                        try:
+                            conn.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                            conn.sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, SOCKET_BUF_BYTES)
+                        except OSError:
+                            pass
+                    conn.request("HEAD" if head_only else "GET", req_path, headers=hdrs)
+                    resp = conn.getresponse()
+                    self.send_response(resp.status)
+                    self._add_cors()
+                    for hk in ("Content-Type", "Content-Length", "Content-Range", "Accept-Ranges", "Content-Disposition"):
+                        hv = resp.getheader(hk)
+                        if hv:
+                            self.send_header(hk, hv)
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("Connection", "close")
+                    self.end_headers()
+                    if head_only:
+                        return
+                    while True:
+                        chunk = resp.read(STREAM_CHUNK_BYTES)
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
+                    self.wfile.flush()
+                except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                    return
+                except Exception as e:
+                    try:
+                        self._send_json(502, {"error": "proxy-failed", "message": str(e)[:120]})
+                    except Exception:
+                        pass
+                finally:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+
             def _serve_file(self, filepath: str, filename: str, inline: bool, head_only: bool) -> None:
                 total = os.path.getsize(filepath)
                 ext = get_extension(filename)
@@ -966,39 +1158,46 @@ class DirectDropHttpServer:
                         except ValueError:
                             ok_range = False
                     if not ok_range:
+                        self.close_connection = True
                         self.send_response(416)
                         self._add_cors()
                         self.send_header("Content-Range", f"bytes */{total}")
                         self.send_header("Content-Length", "0")
+                        self.send_header("Connection", "close")
                         self.end_headers()
                         return
                     partial = True
 
                 length = 0 if total == 0 else (end - start + 1)
                 safe_name = sanitize_filename(filename).replace('"', "_")
+                # Close ranged media connections so browser seek aborts cannot stall keep-alive sockets.
+                self.close_connection = True
                 self.send_response(206 if partial else 200)
                 self._add_cors()
                 self.send_header("Content-Type", mime)
                 self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Cache-Control", "no-store")
                 self.send_header("X-Content-Type-Options", "nosniff")
                 self.send_header("Content-Disposition", f'{disp}; filename="{safe_name}"')
                 if partial:
                     self.send_header("Content-Range", f"bytes {start}-{end}/{total}")
                 self.send_header("Content-Length", str(length))
+                self.send_header("Connection", "close")
                 self.end_headers()
                 if head_only or length == 0:
                     return
                 try:
-                    with open(filepath, "rb") as f:
+                    with open(filepath, "rb", buffering=STREAM_CHUNK_BYTES) as f:
                         if start > 0:
                             f.seek(start)
                         rem = length
                         while rem > 0:
-                            chunk = f.read(min(64 * 1024, rem))
+                            chunk = f.read(min(STREAM_CHUNK_BYTES, rem))
                             if not chunk:
                                 break
                             self.wfile.write(chunk)
                             rem -= len(chunk)
+                    self.wfile.flush()
                 except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
                     return
 
@@ -1007,11 +1206,13 @@ class DirectDropHttpServer:
                     self._send_json(422, {"error": "empty", "message": "No files to zip"})
                     return
                 stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+                self.close_connection = True
                 self.send_response(200)
                 self._add_cors()
                 self.send_header("Content-Type", "application/zip")
                 self.send_header("Content-Disposition", f'attachment; filename="directdrop_{stamp}.zip"')
                 self.send_header("Transfer-Encoding", "chunked")
+                self.send_header("Connection", "close")
                 self.end_headers()
                 if head_only:
                     return

@@ -1,17 +1,9 @@
 """Wire-compatible dd-e2e-v1 E2E encryption matching DirectDrop Android (E2eCrypto.java).
 
-Protocol:
-  - Ephemeral ECDH on NIST P-256 (secp256r1)
-  - Public key encoded as URL-safe unpadded Base64 of X.509 SubjectPublicKeyInfo (91 bytes DER)
-  - HKDF-SHA256(ikm=shared_secret, salt=offer_id.encode("utf-8"), info=b"DirectDrop-E2E-v1", len=32)
-  - Framed stream:
-      MAGIC = b"DDE1"
-      repeat:
-        uint32_be(seq) | uint32_be(len(ct_and_tag)) | iv(12B) | ct_and_tag(len)
-        AES-256-GCM AAD = f"{offer_id}:{file_index}:{seq}".encode("utf-8")
-      EOF frame:
-        uint32_be(0xFFFFFFFF) | uint32_be(16) | iv(12B) | gcm_tag(16B)
-        AES-256-GCM AAD = f"{offer_id}:{file_index}:EOF:{seq}".encode("utf-8")
+Wire format:
+  MAGIC = b"DDE1"
+  frames: uint32_be(seq) | uint32_be(len(ct_and_tag)) | iv(12B) | ct_and_tag
+  EOF:    uint32_be(0xFFFFFFFF) | uint32_be(16) | iv(12B) | gcm_tag(16B)
 """
 
 from __future__ import annotations
@@ -22,6 +14,7 @@ import ctypes.util
 import hashlib
 import hmac
 import os
+import queue
 import secrets
 import struct
 import sys
@@ -36,11 +29,11 @@ MAX_CIPHER_FRAME = CHUNK_SIZE + 64
 IV_LEN = 12
 TAG_LEN = 16
 EOF_SEQ = 0xFFFFFFFF
+_PIPE_DEPTH = 3
 
-# X.509 SPKI DER prefix for uncompressed secp256r1 public key (26 bytes + 65-byte 0x04||X||Y = 91 bytes)
+# X.509 SPKI DER header for uncompressed secp256r1 public key (26B + 65B = 91B)
 _P256_SPKI_PREFIX = bytes.fromhex("3059301306072a8648ce3d020106082a8648ce3d030107034200")
 
-# secp256r1 curve parameters
 _P256_P = 0xFFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFF
 _P256_A = (_P256_P - 3)
 _P256_B = 0x5AC635D8AA3A93E7B3EBBD55769886BC651D06B0CC53B0F63BCE3C3E27D2604B
@@ -55,8 +48,6 @@ except Exception:
     _CryptoAESGCM = None
     _HAS_CRYPTOGRAPHY = False
 
-
-# Fallback to system OpenSSL libcrypto when cryptography is not installed
 def _load_libcrypto():
     candidates = []
     if sys.platform == "win32":
@@ -82,6 +73,7 @@ def _load_libcrypto():
             lib = ctypes.CDLL(cand)
             lib.EVP_CIPHER_CTX_new.restype = ctypes.c_void_p
             lib.EVP_CIPHER_CTX_free.argtypes = [ctypes.c_void_p]
+            lib.EVP_CIPHER_CTX_reset.argtypes = [ctypes.c_void_p]
             lib.EVP_aes_256_gcm.restype = ctypes.c_void_p
             lib.EVP_EncryptInit_ex.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p]
             lib.EVP_EncryptUpdate.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.POINTER(ctypes.c_int), ctypes.c_char_p, ctypes.c_int]
@@ -95,102 +87,122 @@ def _load_libcrypto():
             continue
     return None
 
-
 _LIBCRYPTO = None if _HAS_CRYPTOGRAPHY else _load_libcrypto()
 _EVP_CTRL_GCM_SET_IVLEN = 0x9
 _EVP_CTRL_GCM_GET_TAG = 0x10
 _EVP_CTRL_GCM_SET_TAG = 0x11
 
+class _OpenSslStreamCipher:
+    """Reuses a single EVP_CIPHER_CTX and output buffer across all chunks in a stream."""
 
-def _openssl_aes_gcm_encrypt(key: bytes, iv: bytes, plaintext: bytes, aad: bytes) -> bytes:
-    lib = _LIBCRYPTO
-    if lib is None:
-        raise RuntimeError("No AES-256-GCM backend available; install `cryptography` or OpenSSL")
-    ctx = lib.EVP_CIPHER_CTX_new()
-    if not ctx:
-        raise RuntimeError("EVP_CIPHER_CTX_new failed")
-    try:
-        if lib.EVP_EncryptInit_ex(ctx, lib.EVP_aes_256_gcm(), None, None, None) != 1:
+    def __init__(self, key: bytes, encrypt: bool):
+        lib = _LIBCRYPTO
+        if lib is None:
+            raise RuntimeError("No AES-256-GCM backend available; install cryptography or OpenSSL")
+        self._lib = lib
+        self._key = key
+        self._encrypt = encrypt
+        self._cipher = lib.EVP_aes_256_gcm()
+        self._ctx = lib.EVP_CIPHER_CTX_new()
+        if not self._ctx:
+            raise RuntimeError("EVP_CIPHER_CTX_new failed")
+        self._buf = ctypes.create_string_buffer(MAX_CIPHER_FRAME + 32)
+        self._fin = ctypes.create_string_buffer(16)
+        self._tag = ctypes.create_string_buffer(TAG_LEN)
+        self._out_len = ctypes.c_int(0)
+        self._fin_len = ctypes.c_int(0)
+
+    def close(self) -> None:
+        if self._ctx:
+            self._lib.EVP_CIPHER_CTX_free(self._ctx)
+            self._ctx = None
+
+    def encrypt(self, iv: bytes, plaintext: bytes, aad: bytes) -> bytes:
+        lib = self._lib
+        ctx = self._ctx
+        lib.EVP_CIPHER_CTX_reset(ctx)
+        if lib.EVP_EncryptInit_ex(ctx, self._cipher, None, None, None) != 1:
             raise RuntimeError("EVP_EncryptInit_ex failed")
         if lib.EVP_CIPHER_CTX_ctrl(ctx, _EVP_CTRL_GCM_SET_IVLEN, len(iv), None) != 1:
             raise RuntimeError("EVP_CTRL_GCM_SET_IVLEN failed")
-        if lib.EVP_EncryptInit_ex(ctx, None, None, key, iv) != 1:
+        if lib.EVP_EncryptInit_ex(ctx, None, None, self._key, iv) != 1:
             raise RuntimeError("EVP_EncryptInit_ex key/iv failed")
-        out_len = ctypes.c_int(0)
         if aad:
-            if lib.EVP_EncryptUpdate(ctx, None, ctypes.byref(out_len), aad, len(aad)) != 1:
+            if lib.EVP_EncryptUpdate(ctx, None, ctypes.byref(self._out_len), aad, len(aad)) != 1:
                 raise RuntimeError("EVP_EncryptUpdate AAD failed")
-        ct_buf = ctypes.create_string_buffer(len(plaintext) + 16)
         ct_total = 0
         if plaintext:
-            if lib.EVP_EncryptUpdate(ctx, ct_buf, ctypes.byref(out_len), plaintext, len(plaintext)) != 1:
+            if len(plaintext) + 16 > len(self._buf):
+                self._buf = ctypes.create_string_buffer(len(plaintext) + 32)
+            if lib.EVP_EncryptUpdate(ctx, self._buf, ctypes.byref(self._out_len), plaintext, len(plaintext)) != 1:
                 raise RuntimeError("EVP_EncryptUpdate plaintext failed")
-            ct_total = out_len.value
-        fin_buf = ctypes.create_string_buffer(16)
-        fin_len = ctypes.c_int(0)
-        if lib.EVP_EncryptFinal_ex(ctx, fin_buf, ctypes.byref(fin_len)) != 1:
+            ct_total = self._out_len.value
+        if lib.EVP_EncryptFinal_ex(ctx, self._fin, ctypes.byref(self._fin_len)) != 1:
             raise RuntimeError("EVP_EncryptFinal_ex failed")
-        tag_buf = ctypes.create_string_buffer(TAG_LEN)
-        if lib.EVP_CIPHER_CTX_ctrl(ctx, _EVP_CTRL_GCM_GET_TAG, TAG_LEN, tag_buf) != 1:
+        if lib.EVP_CIPHER_CTX_ctrl(ctx, _EVP_CTRL_GCM_GET_TAG, TAG_LEN, self._tag) != 1:
             raise RuntimeError("EVP_CTRL_GCM_GET_TAG failed")
-        return ct_buf.raw[:ct_total] + fin_buf.raw[: fin_len.value] + tag_buf.raw
-    finally:
-        lib.EVP_CIPHER_CTX_free(ctx)
+        fin_n = self._fin_len.value
+        if fin_n:
+            return self._buf.raw[:ct_total] + self._fin.raw[:fin_n] + self._tag.raw
+        return self._buf.raw[:ct_total] + self._tag.raw
 
-
-def _openssl_aes_gcm_decrypt(key: bytes, iv: bytes, ct_and_tag: bytes, aad: bytes) -> bytes:
-    lib = _LIBCRYPTO
-    if lib is None:
-        raise RuntimeError("No AES-256-GCM backend available; install `cryptography` or OpenSSL")
-    if len(ct_and_tag) < TAG_LEN:
-        raise ValueError("Ciphertext too short")
-    ct = ct_and_tag[:-TAG_LEN]
-    tag = ct_and_tag[-TAG_LEN:]
-    ctx = lib.EVP_CIPHER_CTX_new()
-    if not ctx:
-        raise RuntimeError("EVP_CIPHER_CTX_new failed")
-    try:
-        if lib.EVP_DecryptInit_ex(ctx, lib.EVP_aes_256_gcm(), None, None, None) != 1:
+    def decrypt(self, iv: bytes, ct_and_tag: bytes, aad: bytes) -> bytes:
+        if len(ct_and_tag) < TAG_LEN:
+            raise ValueError("Ciphertext too short")
+        lib = self._lib
+        ctx = self._ctx
+        ct = ct_and_tag[:-TAG_LEN]
+        tag = ct_and_tag[-TAG_LEN:]
+        lib.EVP_CIPHER_CTX_reset(ctx)
+        if lib.EVP_DecryptInit_ex(ctx, self._cipher, None, None, None) != 1:
             raise RuntimeError("EVP_DecryptInit_ex failed")
         if lib.EVP_CIPHER_CTX_ctrl(ctx, _EVP_CTRL_GCM_SET_IVLEN, len(iv), None) != 1:
             raise RuntimeError("EVP_CTRL_GCM_SET_IVLEN failed")
-        if lib.EVP_DecryptInit_ex(ctx, None, None, key, iv) != 1:
+        if lib.EVP_DecryptInit_ex(ctx, None, None, self._key, iv) != 1:
             raise RuntimeError("EVP_DecryptInit_ex key/iv failed")
-        out_len = ctypes.c_int(0)
         if aad:
-            if lib.EVP_DecryptUpdate(ctx, None, ctypes.byref(out_len), aad, len(aad)) != 1:
+            if lib.EVP_DecryptUpdate(ctx, None, ctypes.byref(self._out_len), aad, len(aad)) != 1:
                 raise RuntimeError("EVP_DecryptUpdate AAD failed")
-        pt_buf = ctypes.create_string_buffer(len(ct) + 16)
         pt_total = 0
         if ct:
-            if lib.EVP_DecryptUpdate(ctx, pt_buf, ctypes.byref(out_len), ct, len(ct)) != 1:
+            if len(ct) + 16 > len(self._buf):
+                self._buf = ctypes.create_string_buffer(len(ct) + 32)
+            if lib.EVP_DecryptUpdate(ctx, self._buf, ctypes.byref(self._out_len), ct, len(ct)) != 1:
                 raise RuntimeError("EVP_DecryptUpdate ct failed")
-            pt_total = out_len.value
-        tag_buf = ctypes.create_string_buffer(tag, TAG_LEN)
-        if lib.EVP_CIPHER_CTX_ctrl(ctx, _EVP_CTRL_GCM_SET_TAG, TAG_LEN, tag_buf) != 1:
+            pt_total = self._out_len.value
+        ctypes.memmove(self._tag, tag, TAG_LEN)
+        if lib.EVP_CIPHER_CTX_ctrl(ctx, _EVP_CTRL_GCM_SET_TAG, TAG_LEN, self._tag) != 1:
             raise RuntimeError("EVP_CTRL_GCM_SET_TAG failed")
-        fin_buf = ctypes.create_string_buffer(16)
-        fin_len = ctypes.c_int(0)
-        if lib.EVP_DecryptFinal_ex(ctx, fin_buf, ctypes.byref(fin_len)) != 1:
+        if lib.EVP_DecryptFinal_ex(ctx, self._fin, ctypes.byref(self._fin_len)) != 1:
             raise ValueError("AES-GCM authentication tag verification failed")
-        return pt_buf.raw[:pt_total] + fin_buf.raw[: fin_len.value]
-    finally:
-        lib.EVP_CIPHER_CTX_free(ctx)
+        fin_n = self._fin_len.value
+        if fin_n:
+            return self._buf.raw[:pt_total] + self._fin.raw[:fin_n]
+        return self._buf.raw[:pt_total]
 
+def _make_cipher(key: bytes, encrypt: bool):
+    if _HAS_CRYPTOGRAPHY and _CryptoAESGCM is not None:
+        return _CryptoAESGCM(key), False
+    return _OpenSslStreamCipher(key, encrypt), True
 
 def aes_gcm_encrypt(key: bytes, iv: bytes, plaintext: bytes, aad: bytes) -> bytes:
     if _HAS_CRYPTOGRAPHY and _CryptoAESGCM is not None:
         return _CryptoAESGCM(key).encrypt(iv, plaintext, aad)
-    return _openssl_aes_gcm_encrypt(key, iv, plaintext, aad)
-
+    c = _OpenSslStreamCipher(key, True)
+    try:
+        return c.encrypt(iv, plaintext, aad)
+    finally:
+        c.close()
 
 def aes_gcm_decrypt(key: bytes, iv: bytes, ct_and_tag: bytes, aad: bytes) -> bytes:
     if _HAS_CRYPTOGRAPHY and _CryptoAESGCM is not None:
         return _CryptoAESGCM(key).decrypt(iv, ct_and_tag, aad)
-    return _openssl_aes_gcm_decrypt(key, iv, ct_and_tag, aad)
+    c = _OpenSslStreamCipher(key, False)
+    try:
+        return c.decrypt(iv, ct_and_tag, aad)
+    finally:
+        c.close()
 
-
-# Pure-Python secp256r1 ECDH
 def _point_add(p1: Optional[Tuple[int, int]], p2: Optional[Tuple[int, int]]) -> Optional[Tuple[int, int]]:
     if p1 is None:
         return p2
@@ -208,7 +220,6 @@ def _point_add(p1: Optional[Tuple[int, int]], p2: Optional[Tuple[int, int]]) -> 
     y3 = (lam * (x1 - x3) - y1) % _P256_P
     return (x3, y3)
 
-
 def _scalar_mult(k: int, point: Tuple[int, int]) -> Optional[Tuple[int, int]]:
     result = None
     addend: Optional[Tuple[int, int]] = point
@@ -220,12 +231,10 @@ def _scalar_mult(k: int, point: Tuple[int, int]) -> Optional[Tuple[int, int]]:
         k >>= 1
     return result
 
-
 def _is_on_p256(x: int, y: int) -> bool:
     if not (0 <= x < _P256_P and 0 <= y < _P256_P):
         return False
     return (y * y - (x * x * x + _P256_A * x + _P256_B)) % _P256_P == 0
-
 
 class EphemeralKeyPair:
     def __init__(self, priv_scalar: int, pub_point: Tuple[int, int]):
@@ -240,7 +249,6 @@ class EphemeralKeyPair:
     def public_key_b64(self) -> str:
         return base64.urlsafe_b64encode(self.public_spki_der()).rstrip(b"=").decode("ascii")
 
-
 def generate_ephemeral_keypair() -> EphemeralKeyPair:
     while True:
         d = secrets.randbelow(_P256_N - 1) + 1
@@ -248,11 +256,9 @@ def generate_ephemeral_keypair() -> EphemeralKeyPair:
         if pub is not None:
             return EphemeralKeyPair(d, pub)
 
-
 def _parse_peer_spki(peer_spki_b64: str) -> Tuple[int, int]:
     pad = "=" * ((4 - len(peer_spki_b64) % 4) % 4)
     der = base64.urlsafe_b64decode(peer_spki_b64 + pad)
-    # Standard uncompressed P-256 SPKI ends with 0x04 || X(32) || Y(32)
     if len(der) < 65 or der[-65] != 0x04:
         raise ValueError("Invalid peer EC public key format")
     x = int.from_bytes(der[-64:-32], "big")
@@ -260,7 +266,6 @@ def _parse_peer_spki(peer_spki_b64: str) -> Tuple[int, int]:
     if not _is_on_p256(x, y):
         raise ValueError("Peer EC public key is not on secp256r1")
     return (x, y)
-
 
 def hkdf_sha256(ikm: bytes, salt: bytes, info: bytes, length: int = 32) -> bytes:
     prk = hmac.new(salt, ikm, hashlib.sha256).digest()
@@ -273,7 +278,6 @@ def hkdf_sha256(ikm: bytes, salt: bytes, info: bytes, length: int = 32) -> bytes
         counter += 1
     return bytes(out[:length])
 
-
 def derive_session_key(own_keypair: EphemeralKeyPair, peer_spki_b64: str, offer_id: str) -> bytes:
     peer_pt = _parse_peer_spki(peer_spki_b64)
     shared_pt = _scalar_mult(own_keypair.priv_scalar, peer_pt)
@@ -281,7 +285,6 @@ def derive_session_key(own_keypair: EphemeralKeyPair, peer_spki_b64: str, offer_
         raise ValueError("Invalid ECDH shared secret")
     shared_secret = shared_pt[0].to_bytes(32, "big")
     return hkdf_sha256(shared_secret, offer_id.encode("utf-8"), HKDF_INFO, 32)
-
 
 def _read_exact(stream, n: int) -> bytes:
     buf = bytearray()
@@ -292,7 +295,6 @@ def _read_exact(stream, n: int) -> bytes:
         buf.extend(chunk)
     return bytes(buf)
 
-
 def encrypt_stream(
     plain_in,
     cipher_out,
@@ -302,39 +304,106 @@ def encrypt_stream(
     cancel_event: Optional[threading.Event] = None,
     progress_cb: Optional[Callable[[int], None]] = None,
 ) -> int:
-    cipher_out.write(MAGIC)
-    seq = 0
+    # Producer reads & encrypts into coalesced single-write frames while caller writes to socket.
+    aad_prefix = f"{offer_id}:{file_index}:".encode("utf-8")
+    eof_prefix = f"{offer_id}:{file_index}:EOF:".encode("utf-8")
+    iv_prefix = secrets.token_bytes(8)
+
+    ready_q: queue.Queue = queue.Queue(maxsize=_PIPE_DEPTH)
+    aborted = threading.Event()
+    worker_err: list = [None]
+
+    def _put(item) -> bool:
+        while not aborted.is_set():
+            if cancel_event is not None and cancel_event.is_set():
+                return False
+            try:
+                ready_q.put(item, timeout=0.08)
+                return True
+            except queue.Full:
+                continue
+        return False
+
+    def _producer() -> None:
+        cipher, need_close = _make_cipher(aes_key, True)
+        try:
+            seq = 0
+            while not aborted.is_set():
+                if cancel_event is not None and cancel_event.is_set():
+                    worker_err[0] = IOError("Transfer canceled")
+                    aborted.set()
+                    return
+                plain = plain_in.read(CHUNK_SIZE)
+                if not plain:
+                    break
+                iv = iv_prefix + struct.pack(">I", seq)
+                aad = aad_prefix + str(seq).encode("ascii")
+                ct = cipher.encrypt(iv, plain, aad)
+                frame = struct.pack(">II", seq, len(ct)) + iv + ct
+                if not _put((frame, len(plain), False)):
+                    return
+                seq += 1
+
+            if aborted.is_set():
+                return
+            if cancel_event is not None and cancel_event.is_set():
+                worker_err[0] = IOError("Transfer canceled")
+                aborted.set()
+                return
+            eof_iv = iv_prefix + struct.pack(">I", EOF_SEQ)
+            eof_aad = eof_prefix + str(seq).encode("ascii")
+            eof_tag = cipher.encrypt(eof_iv, b"", eof_aad)
+            eof_frame = struct.pack(">II", EOF_SEQ, len(eof_tag)) + eof_iv + eof_tag
+            _put((eof_frame, 0, True))
+        except Exception as e:
+            worker_err[0] = e
+            aborted.set()
+        finally:
+            if need_close:
+                cipher.close()
+
+    t = threading.Thread(target=_producer, name="dd-enc-pipe", daemon=True)
+    t.start()
+
     total_plain = 0
+    first_frame = True
+    try:
+        while True:
+            if cancel_event is not None and cancel_event.is_set():
+                aborted.set()
+                raise IOError("Transfer canceled")
+            try:
+                frame, plain_len, is_eof = ready_q.get(timeout=0.08)
+            except queue.Empty:
+                if aborted.is_set():
+                    if worker_err[0] is not None:
+                        raise worker_err[0]
+                    raise IOError("Transfer canceled")
+                continue
 
-    while True:
-        if cancel_event is not None and cancel_event.is_set():
-            raise IOError("Transfer canceled")
-        plain = plain_in.read(CHUNK_SIZE)
-        if not plain:
-            break
-        iv = secrets.token_bytes(IV_LEN)
-        aad = f"{offer_id}:{file_index}:{seq}".encode("utf-8")
-        ct = aes_gcm_encrypt(aes_key, iv, plain, aad)
-        cipher_out.write(struct.pack(">II", seq, len(ct)))
-        cipher_out.write(iv)
-        cipher_out.write(ct)
-        seq += 1
-        total_plain += len(plain)
-        if progress_cb is not None:
-            progress_cb(total_plain)
+            if first_frame:
+                cipher_out.write(MAGIC + frame)
+                first_frame = False
+            else:
+                cipher_out.write(frame)
 
-    if cancel_event is not None and cancel_event.is_set():
-        raise IOError("Transfer canceled")
-    eof_iv = secrets.token_bytes(IV_LEN)
-    eof_aad = f"{offer_id}:{file_index}:EOF:{seq}".encode("utf-8")
-    eof_tag = aes_gcm_encrypt(aes_key, eof_iv, b"", eof_aad)
-    cipher_out.write(struct.pack(">II", EOF_SEQ, len(eof_tag)))
-    cipher_out.write(eof_iv)
-    cipher_out.write(eof_tag)
-    if hasattr(cipher_out, "flush"):
-        cipher_out.flush()
-    return total_plain
+            if is_eof:
+                break
+            total_plain += plain_len
+            if progress_cb is not None:
+                progress_cb(total_plain)
 
+        if hasattr(cipher_out, "flush"):
+            cipher_out.flush()
+        if worker_err[0] is not None:
+            raise worker_err[0]
+        return total_plain
+    except Exception:
+        aborted.set()
+        raise
+    finally:
+        aborted.set()
+        t.join(timeout=1.5)
 
 def decrypt_stream(
     cipher_in,
@@ -349,32 +418,93 @@ def decrypt_stream(
     if magic != MAGIC:
         raise IOError("Invalid encrypted stream header")
 
+    aad_prefix = f"{offer_id}:{file_index}:".encode("utf-8")
+    eof_prefix = f"{offer_id}:{file_index}:EOF:".encode("utf-8")
+
+    # Background writer flushes plaintext blocks while socket reads & decrypts concurrently.
+    write_q: queue.Queue = queue.Queue(maxsize=_PIPE_DEPTH)
+    aborted = threading.Event()
+    writer_err: list = [None]
+
+    def _writer() -> None:
+        try:
+            while True:
+                try:
+                    blk = write_q.get(timeout=0.08)
+                except queue.Empty:
+                    if aborted.is_set():
+                        return
+                    continue
+                if blk is None:
+                    if hasattr(plain_out, "flush"):
+                        plain_out.flush()
+                    return
+                plain_out.write(blk)
+        except Exception as e:
+            writer_err[0] = e
+            aborted.set()
+
+    wt = threading.Thread(target=_writer, name="dd-dec-pipe", daemon=True)
+    wt.start()
+
+    cipher, need_close = _make_cipher(aes_key, False)
     expected_seq = 0
     total_plain = 0
-    while True:
-        if cancel_event is not None and cancel_event.is_set():
-            raise IOError("Transfer canceled")
-        seq, ct_len = struct.unpack(">II", _read_exact(cipher_in, 8))
-        if ct_len < TAG_LEN or ct_len > MAX_CIPHER_FRAME:
-            raise IOError(f"Invalid encrypted frame size: {ct_len}")
-        iv = _read_exact(cipher_in, IV_LEN)
-        ct = _read_exact(cipher_in, ct_len)
+    try:
+        while True:
+            if cancel_event is not None and cancel_event.is_set():
+                raise IOError("Transfer canceled")
+            if aborted.is_set() and writer_err[0] is not None:
+                raise writer_err[0]
 
-        if seq == EOF_SEQ:
-            eof_aad = f"{offer_id}:{file_index}:EOF:{expected_seq}".encode("utf-8")
-            aes_gcm_decrypt(aes_key, iv, ct, eof_aad)
-            if hasattr(plain_out, "flush"):
-                plain_out.flush()
-            return total_plain
+            hdr = _read_exact(cipher_in, 20)
+            seq, ct_len = struct.unpack(">II", hdr[:8])
+            if ct_len < TAG_LEN or ct_len > MAX_CIPHER_FRAME:
+                raise IOError(f"Invalid encrypted frame size: {ct_len}")
+            iv = hdr[8:20]
+            ct = _read_exact(cipher_in, ct_len)
 
-        if seq != expected_seq:
-            raise IOError("Out-of-order encrypted frame")
+            if seq == EOF_SEQ:
+                eof_aad = eof_prefix + str(expected_seq).encode("ascii")
+                cipher.decrypt(iv, ct, eof_aad)
+                while not aborted.is_set():
+                    try:
+                        write_q.put(None, timeout=0.08)
+                        break
+                    except queue.Full:
+                        continue
+                break
 
-        aad = f"{offer_id}:{file_index}:{seq}".encode("utf-8")
-        pt = aes_gcm_decrypt(aes_key, iv, ct, aad)
-        if pt:
-            plain_out.write(pt)
-            total_plain += len(pt)
-            if progress_cb is not None:
-                progress_cb(total_plain)
-        expected_seq += 1
+            if seq != expected_seq:
+                raise IOError("Out-of-order encrypted frame")
+
+            aad = aad_prefix + str(seq).encode("ascii")
+            pt = cipher.decrypt(iv, ct, aad)
+            if pt:
+                while not aborted.is_set():
+                    if cancel_event is not None and cancel_event.is_set():
+                        raise IOError("Transfer canceled")
+                    try:
+                        write_q.put(pt, timeout=0.08)
+                        break
+                    except queue.Full:
+                        continue
+                if aborted.is_set() and writer_err[0] is not None:
+                    raise writer_err[0]
+                total_plain += len(pt)
+                if progress_cb is not None:
+                    progress_cb(total_plain)
+            expected_seq += 1
+
+        wt.join()
+        if writer_err[0] is not None:
+            raise writer_err[0]
+        return total_plain
+    except Exception:
+        aborted.set()
+        raise
+    finally:
+        aborted.set()
+        wt.join(timeout=1.5)
+        if need_close:
+            cipher.close()

@@ -1,7 +1,7 @@
 """DirectDrop PC package constants."""
 
 APP_NAME = "DirectDrop"
-APP_VERSION = "2.1.2"
+APP_VERSION = "2.2.0"
 PROTOCOL_ID = "dd-e2e-v1"
 DEFAULT_PORT = 8765
 UDP_PORT = 41876

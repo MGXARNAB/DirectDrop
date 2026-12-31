@@ -19,7 +19,6 @@ from .http_server import DirectDropHttpServer
 from .security import ClientAccessManager, detect_lan_ip
 from .transfers import DirectTransferManager
 
-
 def launch_browser_app(url: str, fullscreen: bool = False) -> bool:
     """Open DirectDrop Web UI in a zero-edge chromeless browser app window (Brave/Chrome/Edge/Chromium)."""
     browsers = (
@@ -49,7 +48,6 @@ def launch_browser_app(url: str, fullscreen: bool = False) -> bool:
     webbrowser.open(url)
     return False
 
-
 def parse_args(argv=None):
     p = argparse.ArgumentParser(description=f"{APP_NAME} PC v{APP_VERSION} — Local Wi-Fi File Share & DirectStream")
     p.add_argument("--port", type=int, default=None, help=f"HTTP server port (default: {DEFAULT_PORT})")
@@ -65,7 +63,6 @@ def parse_args(argv=None):
     p.add_argument("--tk", action="store_true", help="Open optional lightweight Tkinter control window")
     return p.parse_args(argv)
 
-
 def is_mobile_os() -> bool:
     """Return True when invoked on Android / Termux rather than a desktop OS."""
     if hasattr(sys, "getandroidapilevel"):
@@ -73,7 +70,6 @@ def is_mobile_os() -> bool:
     if os.environ.get("TERMUX_VERSION") or os.environ.get("ANDROID_ROOT") or os.environ.get("ANDROID_DATA"):
         return True
     return os.path.isdir("/data/data/com.termux")
-
 
 def main(argv=None) -> int:
     if is_mobile_os():
@@ -151,7 +147,6 @@ def main(argv=None) -> int:
         discovery.stop()
         server.stop()
     return 0
-
 
 if __name__ == "__main__":
     raise SystemExit(main())

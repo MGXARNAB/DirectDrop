@@ -1,4 +1,4 @@
-"""Cross-platform LAN discovery: UDP broadcast (41876) + Multicast (224.0.0.167:53317) + /24 HTTP scan + auto IP watch."""
+"""Cross-platform LAN discovery: UDP broadcast (41876), Multicast (224.0.0.167:53317), and /24 HTTP probe."""
 
 from __future__ import annotations
 
@@ -12,10 +12,9 @@ import urllib.request
 from dataclasses import dataclass
 from typing import Callable, Dict, List, Optional
 
-from . import MULTICAST_PORT, PROTOCOL_ID, UDP_MAGIC, UDP_PORT
+from . import APP_VERSION, MULTICAST_PORT, PROTOCOL_ID, UDP_MAGIC, UDP_PORT
 from .config import ConfigStore, current_os_label
 from .security import constant_time_equals, detect_lan_ip, get_all_local_ipv4s, is_non_lan_ip, normalize_ip
-
 
 @dataclass
 class NearbyDevice:
@@ -35,9 +34,8 @@ class NearbyDevice:
     def key(self) -> str:
         return self.device_id if self.device_id else f"{self.ip}:{self.port}"
 
-
 class DiscoveryDaemon:
-    STALE_SEC = 18.0
+    STALE_SEC = 25.0
 
     def __init__(self, config: ConfigStore, on_devices_changed: Optional[Callable[[], None]] = None):
         self.config = config
@@ -122,10 +120,14 @@ class DiscoveryDaemon:
         }
         return json.dumps(payload, separators=(",", ":")).encode("utf-8")
 
+    def _lan_ipv4s(self) -> List[str]:
+        return [ip for ip in get_all_local_ipv4s() if not is_non_lan_ip(ip)]
+
     def _broadcast_loop(self) -> None:
         bcast_sock = None
         mcast_sock = None
         last_ip_check = 0.0
+        lan_ips: List[str] = []
         try:
             bcast_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
             bcast_sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
@@ -139,32 +141,39 @@ class DiscoveryDaemon:
                     fresh_ip = detect_lan_ip(self.config.ip_filter)
                     if fresh_ip != self._lan_ip:
                         self._lan_ip = fresh_ip
-                        if fresh_ip:
-                            try:
-                                mcast_sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(fresh_ip))
-                            except OSError:
-                                pass
+                    lan_ips = self._lan_ipv4s()
 
                 mcast_group = self.config.multicast_group
-                subnet_bcast = ""
-                parts = self._lan_ip.split(".")
-                if len(parts) == 4 and parts[0] != "127":
-                    subnet_bcast = f"{parts[0]}.{parts[1]}.{parts[2]}.255"
-
                 beacon = self._build_beacon()
                 try:
                     bcast_sock.sendto(beacon, ("255.255.255.255", UDP_PORT))
                 except OSError:
                     pass
-                if subnet_bcast:
+
+                # Transmit subnet broadcast and multicast per active LAN adapter.
+                seen_subnets = set()
+                for ip in (lan_ips or ([self._lan_ip] if self._lan_ip else [])):
+                    parts = ip.split(".")
+                    if len(parts) == 4 and parts[0] != "127":
+                        sb = f"{parts[0]}.{parts[1]}.{parts[2]}.255"
+                        if sb not in seen_subnets:
+                            seen_subnets.add(sb)
+                            try:
+                                bcast_sock.sendto(beacon, (sb, UDP_PORT))
+                            except OSError:
+                                pass
                     try:
-                        bcast_sock.sendto(beacon, (subnet_bcast, UDP_PORT))
+                        mcast_sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(ip))
+                        mcast_sock.sendto(beacon, (mcast_group, MULTICAST_PORT))
                     except OSError:
                         pass
-                try:
-                    mcast_sock.sendto(beacon, (mcast_group, MULTICAST_PORT))
-                except OSError:
-                    pass
+
+                if not lan_ips:
+                    try:
+                        mcast_sock.sendto(beacon, (mcast_group, MULTICAST_PORT))
+                    except OSError:
+                        pass
+
                 self._running.wait(2.5)
         except Exception:
             pass
@@ -221,9 +230,9 @@ class DiscoveryDaemon:
             sock.bind(("", MULTICAST_PORT))
 
             joined = False
-            if self._lan_ip:
+            for ip in self._lan_ipv4s():
                 try:
-                    mreq = struct.pack("4s4s", socket.inet_aton(mcast_group), socket.inet_aton(self._lan_ip))
+                    mreq = struct.pack("4s4s", socket.inet_aton(mcast_group), socket.inet_aton(ip))
                     sock.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, mreq)
                     joined = True
                 except OSError:
@@ -296,7 +305,7 @@ class DiscoveryDaemon:
         def _probe(candidate: str) -> None:
             url = f"http://{candidate}:{use_port}/api/v1/info"
             try:
-                req = urllib.request.Request(url, headers={"User-Agent": "DirectDrop-PC/2.1.2"})
+                req = urllib.request.Request(url, headers={"User-Agent": f"DirectDrop-PC/{APP_VERSION}"})
                 with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
                     if resp.status != 200:
                         return

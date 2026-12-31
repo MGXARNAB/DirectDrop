@@ -1,10 +1,10 @@
-# DirectDrop for Android (v2.1.2)
+# DirectDrop for Android (v2.2.0)
 
 Native pure-Java Android app for local Wi-Fi file, app, and text sharing with zero external runtime dependencies. Connects and transfers bidirectionally with DirectDrop PC using the shared encrypted `dd-e2e-v1` protocol (ECDH P-256 + HKDF-SHA256 + framed AES-256-GCM).
 
 ## Build in Android Code Studio
 
-1. Extract `DirectDrop-Android-v2.1.2.zip`.
+1. Extract `DirectDrop-Android-v2.2.0.zip`.
 2. Optional: place your `avatar.png` in `app/src/main/assets/avatar.png`.
 3. Open the folder in Android Code Studio (JDK 17) and run `./gradlew assembleDebug --no-daemon`.
 

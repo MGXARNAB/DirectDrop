@@ -196,7 +196,6 @@ public final class DirectDropHttpServer {
 
     private void handleGet(Socket sock, OutputStream out, String path, Map<String, String> qs,
                            Map<String, String> headers, String remoteIp, boolean headOnly) throws IOException {
-        // Native device info endpoint (no web UI!)
         if ("/".equals(path) || "/api/v1/info".equals(path)) {
             String ua = headers.get("user-agent");
             if ("/".equals(path) && ua != null && ua.toLowerCase(Locale.ROOT).contains("curl") && drive.hasRoots()) {
@@ -238,7 +237,6 @@ public final class DirectDropHttpServer {
             return;
         }
 
-        // --- Shared Folders API ---
         if ("/api/drive/roots".equals(path)) {
             if (!requireDriveAuth(out, headers)) return;
             sendJson(out, 200, drive.listRootsJson(SecurityUtils.isLoopbackIp(remoteIp), access.isIpApproveEnabled()));
@@ -297,12 +295,10 @@ public final class DirectDropHttpServer {
 
     private void handlePost(Socket sock, InputStream in, OutputStream out, String path, Map<String, String> qs,
                             Map<String, String> headers, String remoteIp) throws IOException {
-        // --- Shared Encrypted One-Tap Protocol (dd-e2e-v1) ---
         if ("/api/v1/offer".equals(path)) {
             JSONObject body = readJsonBody(in, headers);
             if (body == null) { sendJson(out, 400, errJson("bad-request", "Invalid JSON")); return; }
 
-            // Strict self-connection rejection in handshake!
             String senderDevId = body.optString("senderDeviceId", "");
             int senderPort = body.optInt("senderPort", 0);
             Set<String> localIps = NetworkMonitor.getAllLocalIpv4s();
@@ -377,7 +373,6 @@ public final class DirectDropHttpServer {
             return;
         }
 
-        // --- Shared Folders POST API ---
         if ("/api/drive/upload".equals(path)) {
             if (!requireDriveAuth(out, headers)) return;
             boolean chunked = isChunked(headers);

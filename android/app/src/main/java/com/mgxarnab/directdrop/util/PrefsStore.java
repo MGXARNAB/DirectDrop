@@ -8,6 +8,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.provider.DocumentsContract;
 import org.json.JSONArray;
+import org.json.JSONObject;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
@@ -34,6 +35,7 @@ public final class PrefsStore {
     public static final String KEY_SAVE_GALLERY = "save_media_gallery";
     public static final String KEY_SAVE_HISTORY = "save_transfer_history";
     public static final String KEY_HISTORY_JSON = "transfer_history_json";
+    public static final String KEY_RECENT_PEERS = "recent_peers_json";
     public static final String KEY_RECEIVE_PIN_HASH = "receive_pin_hash";
     public static final String KEY_ADVANCED_ENABLED = "advanced_settings_enabled";
     public static final String KEY_IP_FILTER = "ip_network_filter";
@@ -60,8 +62,6 @@ public final class PrefsStore {
     private static SharedPreferences prefs(Context ctx) {
         return ctx.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
     }
-
-
 
     public static synchronized String getDeviceId(Context ctx) {
         String id = prefs(ctx).getString(KEY_DEVICE_ID, null);
@@ -117,7 +117,6 @@ public final class PrefsStore {
         }
         ed.apply();
     }
-
 
     public static boolean isAnimationsEnabled(Context ctx) {
         return prefs(ctx).getBoolean(KEY_ANIMATIONS, true);
@@ -288,7 +287,6 @@ public final class PrefsStore {
         prefs(ctx).edit().putBoolean(KEY_READ_ONLY, readOnly).apply();
     }
 
-
     public static String getQuickSaveMode(Context ctx) {
         String v = prefs(ctx).getString(KEY_QUICK_SAVE_MODE, QUICK_SAVE_OFF);
         if (QUICK_SAVE_TRUSTED.equals(v) || QUICK_SAVE_ALL.equals(v)) return v;
@@ -449,5 +447,52 @@ public final class PrefsStore {
         String seg = Uri.decode(uri.getLastPathSegment() != null ? uri.getLastPathSegment() : uri.toString());
         if (seg.startsWith("primary:")) return "Internal storage/" + seg.substring("primary:".length());
         return seg;
+    }
+
+    public static final class RecentPeer {
+        public final String name;
+        public final String url;
+
+        public RecentPeer(String name, String url) {
+            this.name = name;
+            this.url = url;
+        }
+    }
+
+    public static List<RecentPeer> getRecentPeers(Context ctx) {
+        List<RecentPeer> out = new ArrayList<>();
+        String raw = prefs(ctx).getString(KEY_RECENT_PEERS, "[]");
+        try {
+            JSONArray arr = new JSONArray(raw);
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.optJSONObject(i);
+                if (o == null) continue;
+                String url = o.optString("url", "").trim();
+                String name = o.optString("name", "").trim();
+                if (!url.isEmpty()) out.add(new RecentPeer(name.isEmpty() ? url : name, url));
+            }
+        } catch (Exception ignored) {}
+        return out;
+    }
+
+    public static void recordRecentPeer(Context ctx, String name, String baseUrl) {
+        if (baseUrl == null || baseUrl.trim().isEmpty()) return;
+        String cleanUrl = baseUrl.trim();
+        String cleanName = (name != null && !name.trim().isEmpty()) ? name.trim() : cleanUrl;
+        List<RecentPeer> list = getRecentPeers(ctx);
+        List<RecentPeer> updated = new ArrayList<>();
+        updated.add(new RecentPeer(cleanName, cleanUrl));
+        for (RecentPeer p : list) {
+            if (!p.url.equalsIgnoreCase(cleanUrl) && updated.size() < 6) {
+                updated.add(p);
+            }
+        }
+        try {
+            JSONArray arr = new JSONArray();
+            for (RecentPeer p : updated) {
+                arr.put(new JSONObject().put("name", p.name).put("url", p.url));
+            }
+            prefs(ctx).edit().putString(KEY_RECENT_PEERS, arr.toString()).apply();
+        } catch (Exception ignored) {}
     }
 }

@@ -14,14 +14,14 @@
         "https://raw.githubusercontent.com/MGXARNAB/DirectDrop/main/screenshots/3.png",
         "https://raw.githubusercontent.com/MGXARNAB/DirectDrop/main/screenshots/4.png"
       ],
-      "version": "2.1.2",
-      "download": "https://github.com/MGXARNAB/DirectDrop/releases/latest/download/DirectDrop-v2.1.2.apk",
+      "version": "2.2.0",
+      "download": "https://github.com/MGXARNAB/DirectDrop/releases/latest/download/DirectDrop-v2.2.0.apk",
       "sourceUrl": "https://github.com/MGXARNAB/DirectDrop",
-      "size": "349.9 KB",
+      "size": "353.9 KB",
       "android": "8+",
       "license": "GPL-3.0",
-      "whatsNew": "Pipelined Android transfer engine with 512 KB TCP buffers and WakeLock/WifiLock, Monet dynamic status indicator, DirectStream duplicate-list fix, Mb/s speed display, and local avatar support.",
-      "updated": "2026-12-30"
+      "whatsNew": "True Android 14-16 Monet dynamic colors & PC accent switcher, pipelined PC crypto with coalesced DDE1 frames, TCP_NODELAY & 512 KB buffers, zero-copy PC file picker, fixed DirectStream on PC with remote streaming proxy, live transfer ETA, one-tap clipboard paste/send & link launcher, recent peers quick-reconnect, PC mkdir/rename/folder upload & keyboard shortcuts, transfer retry, batch ZIP/delete, remote folder password prompt, and appwide Mb/Mb/s units.",
+      "updated": "2026-12-31"
     }
   ]
 }

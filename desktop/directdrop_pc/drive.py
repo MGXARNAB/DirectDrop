@@ -21,7 +21,6 @@ from .security import (
     unique_filepath,
 )
 
-
 @dataclass
 class ResolvedEntry:
     root: SharedFolderEntry
@@ -31,7 +30,6 @@ class ResolvedEntry:
     is_dir: bool
     size: int
     mtime_ms: int
-
 
 class LocalDriveManager:
     def __init__(self, config: ConfigStore):
@@ -241,9 +239,9 @@ class LocalDriveManager:
 
         tmp_path = final_path + ".ddtmp"
         try:
-            with open(tmp_path, "wb") as f:
+            with open(tmp_path, "wb", buffering=256 * 1024) as f:
                 while True:
-                    chunk = stream.read(64 * 1024)
+                    chunk = stream.read(256 * 1024)
                     if not chunk:
                         break
                     f.write(chunk)
@@ -264,6 +262,58 @@ class LocalDriveManager:
         fname = f"clipboard_{stamp}.txt"
         import io
         return self.upload_stream(folder_vpath, fname, io.BytesIO(text.encode("utf-8")), allow_overwrite=False)
+
+
+    def create_folder(self, parent_vpath: str, folder_name: str) -> Tuple[Optional[str], Optional[str]]:
+        if self.is_read_only():
+            return None, "Shared folders are in read-only mode"
+        clean_name = sanitize_filename(folder_name, "")
+        if not clean_name:
+            return None, "Invalid folder name"
+        if parent_vpath and parent_vpath.strip("/"):
+            res = self.resolve_path(parent_vpath)
+            if res is None or not res.is_dir:
+                return None, "Parent folder not found"
+            base_dir = res.abs_path
+        else:
+            roots = self.config.get_shared_folders()
+            if not roots:
+                return None, "No shared folders configured"
+            base_dir = roots[0].path
+        target = safe_join_inside(base_dir, [clean_name])
+        if not target:
+            return None, "Invalid folder path"
+        if os.path.exists(target):
+            return None, "An item with that name already exists"
+        try:
+            os.makedirs(target, exist_ok=False)
+            return clean_name, None
+        except OSError as e:
+            return None, str(e)
+
+    def rename_path(self, vpath: str, new_name: str) -> Tuple[Optional[str], Optional[str]]:
+        if self.is_read_only():
+            return None, "Shared folders are in read-only mode"
+        res = self.resolve_path(vpath)
+        if res is None:
+            return None, "Item not found"
+        root_reals = {os.path.realpath(r.path) for r in self.config.get_shared_folders()}
+        if os.path.realpath(res.abs_path) in root_reals:
+            return None, "Cannot rename a shared root folder"
+        clean_name = sanitize_filename(new_name, "")
+        if not clean_name:
+            return None, "Invalid name"
+        parent_dir = os.path.dirname(res.abs_path)
+        target = safe_join_inside(parent_dir, [clean_name])
+        if not target:
+            return None, "Invalid target name"
+        if os.path.exists(target):
+            return None, "An item with that name already exists"
+        try:
+            os.rename(res.abs_path, target)
+            return clean_name, None
+        except OSError as e:
+            return None, str(e)
 
     def delete_paths(self, vpaths: List[str]) -> Tuple[int, List[str]]:
         if self.is_read_only():
@@ -330,7 +380,6 @@ class LocalDriveManager:
                             items.append((arc, full))
         return items
 
-
 def iter_streaming_zip(items: Iterable[Tuple[str, str]]) -> Generator[bytes, None, None]:
     """Generate a valid ZIP archive with Data Descriptors (zero temp files, O(1) RAM)."""
     central_dir: List[bytes] = []
@@ -362,9 +411,9 @@ def iter_streaming_zip(items: Iterable[Tuple[str, str]]) -> Generator[bytes, Non
         compressor = zlib.compressobj(6, zlib.DEFLATED, -zlib.MAX_WBITS) if compress_method == 8 else None
 
         try:
-            with open(filepath, "rb") as f:
+            with open(filepath, "rb", buffering=256 * 1024) as f:
                 while True:
-                    chunk = f.read(64 * 1024)
+                    chunk = f.read(256 * 1024)
                     if not chunk:
                         break
                     crc = zlib.crc32(chunk, crc) & 0xFFFFFFFF

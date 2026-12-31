@@ -27,12 +27,10 @@ for _i in range(255):
 for _i in range(255, 512):
     _GF_EXP[_i] = _GF_EXP[_i - 255]
 
-
 def _gf_mul(a: int, b: int) -> int:
     if a == 0 or b == 0:
         return 0
     return _GF_EXP[_GF_LOG[a] + _GF_LOG[b]]
-
 
 def _rs_generator(degree: int) -> List[int]:
     poly = [1]
@@ -45,7 +43,6 @@ def _rs_generator(degree: int) -> List[int]:
         poly = nxt
     return poly
 
-
 def _rs_encode(data: List[int], ec_count: int) -> List[int]:
     gen = _rs_generator(ec_count)
     res = list(data) + [0] * ec_count
@@ -56,7 +53,6 @@ def _rs_encode(data: List[int], ec_count: int) -> List[int]:
                 res[i + j] ^= _gf_mul(gen[j], coef)
     return res[len(data):]
 
-
 def _format_bits(mask: int) -> int:
     # EC Level L = 01
     data = (0b01 << 3) | (mask & 0x7)
@@ -64,7 +60,6 @@ def _format_bits(mask: int) -> int:
     for _ in range(10):
         rem = (rem << 1) ^ (0x537 if (rem >> 9) & 1 else 0)
     return ((data << 10) | rem) ^ 0x5412
-
 
 def make_qr_matrix(text: str) -> List[List[bool]]:
     raw = text.encode("utf-8")
@@ -203,7 +198,6 @@ def make_qr_matrix(text: str) -> List[List[bool]]:
     _set_func(size - 8, 8, True)
 
     return [[bool(cell) for cell in row] for row in grid]
-
 
 def make_qr_svg(text: str, fg: str = "#001D33", bg: str = "#FFFFFF", quiet: int = 3) -> str:
     mat = make_qr_matrix(text)

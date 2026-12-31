@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="https://github.com/MGXARNAB/DirectDrop/releases/latest">
-    <img src="https://img.shields.io/badge/Release-v2.1.2-3DDC84?style=for-the-badge&logo=github&logoColor=black" alt="Release v2.1.2" />
+    <img src="https://img.shields.io/badge/Release-v2.2.0-3DDC84?style=for-the-badge&logo=github&logoColor=black" alt="Release v2.2.0" />
   </a>
   <a href="https://mgxarnab.github.io/DirectDrop/">
     <img src="https://img.shields.io/badge/Web%20UI-Launch-005F94?style=for-the-badge&logo=githubpages&logoColor=white" alt="Launch Web UI" />
@@ -34,14 +34,14 @@
 
 ### Android (Native App)
 
-1. Download `DirectDrop-v2.1.2.apk` from [GitHub Releases](https://github.com/MGXARNAB/DirectDrop/releases/latest).
+1. Download `DirectDrop-v2.2.0.apk` from [GitHub Releases](https://github.com/MGXARNAB/DirectDrop/releases/latest).
 2. Install the APK (uninstall older debug builds first).
 3. Connect to Wi-Fi or a hotspot and open the app.
 
 ### Linux / macOS (Desktop Only)
 
 ```bash
-git clone [https://github.com/MGXARNAB/DirectDrop.git](https://github.com/MGXARNAB/DirectDrop.git)
+git clone https://github.com/MGXARNAB/DirectDrop.git
 cd DirectDrop
 chmod +x desktop/launch-linux.sh
 ./desktop/launch-linux.sh
@@ -50,7 +50,7 @@ chmod +x desktop/launch-linux.sh
 ### Windows 10 / 11 (Desktop Only)
 
 1. Install [Python 3.8+](https://www.python.org/downloads/) with **Add Python to PATH** checked.
-2. Clone the repo or extract `DirectDrop-PC-v2.1.2.zip` from Releases.
+2. Clone the repo or extract `DirectDrop-PC-v2.2.0.zip` from Releases.
 3. Run `desktop\launch-windows.bat` (or `python desktop\run.py`).
 
 By default, `desktop/run.py` starts the LAN server on port `8765` and opens the desktop Web UI in a chromeless browser window. The [GitHub Pages UI](https://mgxarnab.github.io/DirectDrop/) auto-detects a running local desktop server on port `8765`. Mobile browsers and Termux are redirected to use the native Android app.
@@ -109,6 +109,7 @@ DirectDrop/
 
 ## Changelog
 
+- **v2.2.0:** Pipelined PC encryption/decryption with coalesced `DDE1` frames, `TCP_NODELAY` and 512 KB buffers, zero-copy native PC file picker, multi-interface PC discovery, fixed PC DirectStream (HTTP 206 close + remote peer streaming proxy), true Android 14–16 Monet dynamic colors (`values-v34`) + PC accent color switcher, live transfer ETA & progress bytes, one-tap clipboard send & link launcher, recent peers quick-reconnect, PC New Folder/Rename/Folder Upload + keyboard shortcuts, transfer retry, multi-select batch ZIP/delete, Android Basic Auth prompt for remote folders, appwide `Mb` / `Mb/s` units, and a debloated UI.
 - **v2.1.2:** Pipelined Android transfer engine with 512 KB TCP buffers and WakeLock/WifiLock during transfers, Monet dynamic status indicator, DirectStream duplicate-list fix, `Mb/s` speed display, local `avatar.png` support, and desktop-only split PC Web UI.
 - **v2.1.1:** Native Android APK, desktop Python server + fullscreen Web UI, auto desktop server detection, Receive PIN, selective file accept, and multicast/chunked-upload fixes.
 - **v2.0.0:** Multi-root shared folders, recursive search, HTTP 206 media streaming, streaming ZIP downloads, drag-and-drop uploads, clipboard paste, `curl` CLI, password auth, read-only mode, and IP approval.
